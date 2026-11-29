@@ -1,0 +1,8 @@
+services:
+  airing-go:
+    build: .
+    env_file:
+      - .env
+    ports:
+      - "8090:8090"
+    restart: unless-stopped

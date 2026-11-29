@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Build & Test
@@ -15,6 +18,8 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.23"
+      - name: gofmt
+        run: test -z "$(gofmt -l .)"
       - run: go build ./...
       - run: go vet ./...
       - run: go test ./... -v -race -count=1
@@ -30,6 +35,17 @@ jobs:
       - uses: golangci/golangci-lint-action@v6
         with:
           version: v1.64
+
+  security:
+    name: Vulnerability Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
   docker:
     name: Docker build
