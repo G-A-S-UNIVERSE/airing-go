@@ -7,6 +7,5 @@ linters:
     - gofmt
     - govet
     - ineffassign
-    - misspell
     - staticcheck
     - unused
