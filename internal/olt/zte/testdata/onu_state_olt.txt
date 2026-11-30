@@ -1,0 +1,6 @@
+# Fixture sintetis untuk unit test airing-go (repo publik).
+# BUKAN data produksi OLT. Indeks ONU disamarkan ke 1/2/6:52.
+OnuIndex   Admin State  OMCC State  Phase State  Channel
+--------------------------------------------------------------
+1/2/6:52    enable       enable      working      1(GPON)
+ONU Number: 1/1

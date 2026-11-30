@@ -155,6 +155,29 @@ func newMux(cfg serverConfig) http.Handler {
 		})
 	}))
 
+	// Catatan: ID ONU berformat "X/Y/Z:N" memuat slash, sehingga TIDAK boleh
+	// dipakai sebagai path segment. Karena itu onu_id diambil lewat query parameter.
+	mux.HandleFunc("GET /olts/{key}/onu-detail", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		onuID := r.URL.Query().Get("onu_id")
+		det, status, err := cfg.OLTs.GetONUDetail(r.Context(), key, onuID)
+		if err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, det)
+	}))
+
+	mux.HandleFunc("GET /olts/{key}/config-snapshot", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		snap, status, err := cfg.OLTs.GetConfigSnapshot(r.Context(), key)
+		if err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, snap)
+	}))
+
 	mux.HandleFunc("POST /olts/{key}/reboot/{onuID}", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("key")
 		onuID := r.PathValue("onuID")

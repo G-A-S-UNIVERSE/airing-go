@@ -290,6 +290,48 @@ func (m *OLTManager) GetONUMAC(ctx context.Context, key, onuID string) (*olt.ONU
 	return rep, http.StatusOK, nil
 }
 
+// GetONUDetail mengambil snapshot lengkap satu ONU (state, detail-info, MAC, rx power)
+// secara live dan read-only (uncached).
+func (m *OLTManager) GetONUDetail(ctx context.Context, key, onuID string) (*olt.ONUDetail, int, error) {
+	_, ad, ok := m.getAdapter(key)
+	if !ok {
+		return nil, http.StatusNotFound, fmt.Errorf("olt %q not configured", key)
+	}
+	dp, ok := ad.(olt.ONUDetailProvider)
+	if !ok {
+		return nil, http.StatusNotImplemented, fmt.Errorf("olt %q does not support ONU detail snapshot", key)
+	}
+	det, err := dp.GetONUDetail(ctx, onuID)
+	if err != nil {
+		return nil, http.StatusBadGateway, err
+	}
+	if det != nil {
+		det.ReadOnly = true
+	}
+	return det, http.StatusOK, nil
+}
+
+// GetConfigSnapshot mengambil potret read-only running-config OLT secara live.
+func (m *OLTManager) GetConfigSnapshot(ctx context.Context, key string) (*olt.ConfigSnapshot, int, error) {
+	cfg, ad, ok := m.getAdapter(key)
+	if !ok {
+		return nil, http.StatusNotFound, fmt.Errorf("olt %q not configured", key)
+	}
+	sp, ok := ad.(olt.ConfigSnapshotProvider)
+	if !ok {
+		return nil, http.StatusNotImplemented, fmt.Errorf("olt %q does not support config snapshot", key)
+	}
+	snap, err := sp.GetConfigSnapshot(ctx)
+	if err != nil {
+		return nil, http.StatusBadGateway, err
+	}
+	if snap != nil {
+		snap.Key = cfg.Key
+		snap.ReadOnly = true
+	}
+	return snap, http.StatusOK, nil
+}
+
 func (m *OLTManager) RebootONU(ctx context.Context, key, onuID string) (int, error) {
 	if _, ad, ok := m.getAdapter(key); ok {
 		if err := ad.RebootONU(ctx, onuID); err != nil {

@@ -83,6 +83,46 @@ type MACProvider interface {
 	GetONUMAC(ctx context.Context, onuID string) (*ONUMACReport, error)
 }
 
+// ONUDetail adalah snapshot lengkap satu ONU (read-only).
+//
+// Diisi dari beberapa perintah "show ..." read-only pada satu sesi telnet:
+// state, detail-info, tabel MAC, dan optical Rx power.
+type ONUDetail struct {
+	ONUID       string     `json:"onu_id"`
+	PhaseState  string     `json:"phase_state,omitempty"`
+	SN          string     `json:"sn,omitempty"`
+	ONUType     string     `json:"onu_type,omitempty"`
+	Name        string     `json:"name,omitempty"`
+	Description string     `json:"description,omitempty"`
+	RxPower     float64    `json:"rx_power_dbm,omitempty"`
+	DistanceM   int        `json:"distance_m,omitempty"`
+	OnlineFor   string     `json:"online_for,omitempty"`
+	MACCount    int        `json:"mac_count"`
+	MACs        []MACEntry `json:"macs"`
+	RawState    string     `json:"raw_state,omitempty"`
+	ReadOnly    bool       `json:"read_only"`
+}
+
+// ConfigSnapshot adalah potret read-only running-config OLT.
+//
+// Config dibatasi maximum 200000 byte; bila terpotong, Truncated = true.
+type ConfigSnapshot struct {
+	Key       string `json:"key"`
+	Config    string `json:"config"`
+	Truncated bool   `json:"truncated"`
+	ReadOnly  bool   `json:"read_only"`
+}
+
+// ONUDetailProvider is optionally implemented by adapters supporting full per-ONU snapshots.
+type ONUDetailProvider interface {
+	GetONUDetail(ctx context.Context, onuID string) (*ONUDetail, error)
+}
+
+// ConfigSnapshotProvider is optionally implemented by adapters supporting read-only config snapshots.
+type ConfigSnapshotProvider interface {
+	GetConfigSnapshot(ctx context.Context) (*ConfigSnapshot, error)
+}
+
 // BaseOLTAdapter is the contract every vendor adapter must satisfy.
 type BaseOLTAdapter interface {
 	VendorKey() string

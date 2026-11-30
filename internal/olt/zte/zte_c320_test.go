@@ -109,6 +109,13 @@ func startMockZTEServer(t *testing.T) (host string, port int, stop func()) {
 						))
 					case strings.HasPrefix(cmd, "show gpon onu state gpon-onu_"):
 						_, _ = c.Write([]byte("\r\n1/1/1:1 enable enable working 1(GPON)\r\nOLT-LAB-01#"))
+					case cmd == "show mac gpon onu gpon-onu_1/2/6:52":
+						_, _ = c.Write([]byte(
+							"\r\nTotal mac address : 1\r\n" +
+								"\r\nMac address      Vlan  Type      Port\t                  Vc                      \r\n" +
+								"-------------------------------------------------------------------------------\r\n" +
+								"0011.2233.4455   201   Dynamic   gpon-onu_1/2/6:52        vport 1  \r\nOLT-LAB-01#",
+						))
 					case strings.HasPrefix(cmd, "show mac gpon onu gpon-onu_"):
 						_, _ = c.Write([]byte(
 							"\r\nTotal mac address : 1\r\n" +
@@ -116,12 +123,20 @@ func startMockZTEServer(t *testing.T) (host string, port int, stop func()) {
 								"-------------------------------------------------------------------------------\r\n" +
 								"74b5.7e8a.7c1d   201   Dynamic   gpon-onu_1/1/1:1         vport 1  \r\nOLT-LAB-01#",
 						))
+					case cmd == "show gpon onu state gpon-olt_1/2/6 52":
+						_, _ = c.Write([]byte(
+							"\r\nOnuIndex   Admin State  OMCC State  Phase State  Channel\r\n" +
+								"--------------------------------------------------------------\r\n" +
+								"1/2/6:52    enable       enable      working      1(GPON)\r\nOLT-LAB-01#",
+						))
 					case strings.HasPrefix(cmd, "show gpon onu state gpon-olt_"):
 						_, _ = c.Write([]byte(
 							"\r\nOnuIndex   Admin State  OMCC State  Phase State  Channel\r\n" +
 								"--------------------------------------------------------------\r\n" +
 								"1/1/1:1     enable       enable      working      1(GPON)\r\nOLT-LAB-01#",
 						))
+					case cmd == "show pon power onu-rx gpon-olt_1/2/6":
+						_, _ = c.Write([]byte("\r\nOnu Rx optical power: -21.350(dbm)\r\nOLT-LAB-01#"))
 					case strings.HasPrefix(cmd, "show pon power onu-rx"):
 						_, _ = c.Write([]byte("\r\nOnu Rx optical power: -19.450(dbm)\r\nOLT-LAB-01#"))
 					case cmd == "show gpon onu uncfg":
@@ -130,6 +145,29 @@ func startMockZTEServer(t *testing.T) (host string, port int, stop func()) {
 								"---------------------------------------------------------------------\r\n" +
 								"gpon-olt_1/2/15          4857544386F1BDB4    unknown\r\n" +
 								"gpon-olt_1/2/6:1         ZTEGC1234567        unknown\r\nOLT-LAB-01#",
+						))
+					case cmd == "show gpon onu detail-info gpon-onu_1/2/6:52":
+						_, _ = c.Write([]byte(
+							"\r\nONU interface:         gpon-onu_1/2/6:52\r\n" +
+								"  Name:                Pelanggan Uji\r\n" +
+								"  Type:                ALL\r\n" +
+								"  State:               ready\r\n" +
+								"  Admin state:         enable\r\n" +
+								"  Phase state:         working\r\n" +
+								"  Serial number:       RTEGC0000001A\r\n" +
+								"  Description:         zona_uji_1:8_sintetis\r\n" +
+								"  ONU Distance:        315m\r\n" +
+								"  Online Duration:     56h 23m 58s\r\nOLT-LAB-01#",
+						))
+					case strings.HasPrefix(cmd, "show gpon onu detail-info"):
+						_, _ = c.Write([]byte("\r\n%Error 20202 Invalid input\r\nOLT-LAB-01#"))
+					case cmd == "show running-config":
+						_, _ = c.Write([]byte(
+							"\r\nBuilding configuration...\r\n" +
+								"hostname OLT-LAB-01\r\n" +
+								"interface gpon-olt_1/2/6\r\n" +
+								" snmp-agent community read public\r\n" +
+								"!\r\nOLT-LAB-01#",
 						))
 					default:
 						_, _ = c.Write([]byte("\r\n%Error\r\nOLT-LAB-01#"))

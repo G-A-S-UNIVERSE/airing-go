@@ -1,0 +1,12 @@
+# Fixture sintetis untuk unit test airing-go (repo publik).
+# BUKAN data produksi OLT. Serial number, MAC, dan nama pelanggan dianonimkan.
+ONU interface:         gpon-onu_1/2/6:52
+  Name:                Pelanggan Uji
+  Type:                ALL
+  State:               ready
+  Admin state:         enable
+  Phase state:         working
+  Serial number:       RTEGC0000001A
+  Description:         zona_uji_1:8_sintetis
+  ONU Distance:        315m
+  Online Duration:     56h 23m 58s
