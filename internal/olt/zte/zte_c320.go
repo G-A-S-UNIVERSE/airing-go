@@ -27,6 +27,7 @@ var (
 	rePromptLine    = regexp.MustCompile(`(?m)^[A-Za-z][A-Za-z0-9_.\-]*[#>\]]\s*$`)
 	reONUID         = regexp.MustCompile(`^\d+/\d+/\d+:\d+$`)
 	reONUStateLine  = regexp.MustCompile(`^(\d+/\d+/\d+):(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)`)
+	reUncfgLine     = regexp.MustCompile(`^(?:gpon-(?:olt|onu)_)?(\d+/\d+/\d+)(?::(\d+))?\s+([A-Za-z0-9]{8,20})(?:\s+(.*))?$`)
 	reCardLine      = regexp.MustCompile(`^\d+\s+\d+\s+\d+\s+\S+.*?\s+(INSERVICE|OFFLINE|STANDBY|FAIL|HWONLINE)\s*$`)
 	reOpticalValue  = regexp.MustCompile(`(-?\d+(?:\.\d+)?)\s*\(dbm\)`)
 	reTelnetPrompts = struct {
@@ -133,6 +134,15 @@ func (a *ZteC320Adapter) ListONUs(ctx context.Context) ([]olt.ONUStatus, error) 
 		return nil, err
 	}
 	return ParseONUStateOutput(outputs["show gpon onu state"]), nil
+}
+
+// ListUnconfiguredONUs queries `show gpon onu uncfg` in strict read-only mode.
+func (a *ZteC320Adapter) ListUnconfiguredONUs(ctx context.Context) ([]olt.UnconfiguredONU, error) {
+	outputs, err := a.execReadOnly(ctx, []string{"show gpon onu uncfg"})
+	if err != nil {
+		return nil, err
+	}
+	return ParseUnconfiguredOutput(outputs["show gpon onu uncfg"]), nil
 }
 
 func (a *ZteC320Adapter) GetONU(ctx context.Context, onuID string) (*olt.ONUStatus, error) {
@@ -376,6 +386,63 @@ func ParseONUStateOutput(raw string) []olt.ONUStatus {
 		})
 	}
 	return out
+}
+
+// ParseUnconfiguredOutput parses ZTE C320 `show gpon onu uncfg` output.
+// Empty `%Code 62310-GPONSRV : No related information to show.` yields an empty slice.
+func ParseUnconfiguredOutput(raw string) []olt.UnconfiguredONU {
+	out := make([]olt.UnconfiguredONU, 0)
+	for _, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "%") || strings.HasPrefix(trimmed, "---") || strings.HasPrefix(strings.ToLower(trimmed), "onuindex") {
+			continue
+		}
+		m := reUncfgLine.FindStringSubmatch(trimmed)
+		if m == nil {
+			continue
+		}
+		port := m[1]
+		idx := port
+		if m[2] != "" {
+			idx = port + ":" + m[2]
+		}
+		snRaw := strings.ToUpper(m[3])
+		sn, snHex := normalizeZTESerial(snRaw)
+
+		rest := strings.Fields(m[4])
+		state := "unknown"
+		onuType := ""
+		if len(rest) == 1 {
+			state = rest[0]
+		} else if len(rest) >= 2 {
+			onuType = rest[0]
+			state = rest[len(rest)-1]
+		}
+		out = append(out, olt.UnconfiguredONU{
+			OLTPort:  port,
+			ONUIndex: idx,
+			SN:       sn,
+			SNHex:    snHex,
+			ONUType:  onuType,
+			State:    state,
+		})
+	}
+	return out
+}
+
+func normalizeZTESerial(raw string) (sn string, snHex string) {
+	if len(raw) != 16 {
+		return raw, ""
+	}
+	var vendor [4]byte
+	for i := 0; i < 4; i++ {
+		v, err := strconv.ParseUint(raw[i*2:i*2+2], 16, 8)
+		if err != nil || v < '0' || (v > '9' && v < 'A') || v > 'Z' {
+			return raw, raw
+		}
+		vendor[i] = byte(v)
+	}
+	return string(vendor[:]) + raw[8:], raw
 }
 
 func mapPhaseState(phase string) string {

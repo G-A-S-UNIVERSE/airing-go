@@ -119,6 +119,21 @@ func newMux(cfg serverConfig) http.Handler {
 		writeJSON(w, http.StatusOK, st)
 	}))
 
+	mux.HandleFunc("GET /olts/{key}/unconfigured", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		onus, status, err := cfg.OLTs.ListUnconfiguredONUs(r.Context(), key)
+		if err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"key":          key,
+			"read_only":    true,
+			"count":        len(onus),
+			"unconfigured": onus,
+		})
+	}))
+
 	mux.HandleFunc("POST /olts/{key}/reboot/{onuID}", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("key")
 		onuID := r.PathValue("onuID")

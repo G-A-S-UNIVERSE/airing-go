@@ -111,6 +111,13 @@ func startMockZTEServer(t *testing.T) (host string, port int, stop func()) {
 						_, _ = c.Write([]byte("\r\n1/1/1:1 enable enable working 1(GPON)\r\nOLT-LAB-01#"))
 					case strings.HasPrefix(cmd, "show pon power onu-rx"):
 						_, _ = c.Write([]byte("\r\nOnu Rx optical power: -19.450(dbm)\r\nOLT-LAB-01#"))
+					case cmd == "show gpon onu uncfg":
+						_, _ = c.Write([]byte(
+							"\r\nOnuIndex                 Sn                  State\r\n" +
+								"---------------------------------------------------------------------\r\n" +
+								"gpon-olt_1/2/15          4857544386F1BDB4    unknown\r\n" +
+								"gpon-olt_1/2/6:1         ZTEGC1234567        unknown\r\nOLT-LAB-01#",
+						))
 					default:
 						_, _ = c.Write([]byte("\r\n%Error\r\nOLT-LAB-01#"))
 					}
@@ -171,5 +178,26 @@ func TestZteC320Adapter_MockTelnetReadOnly(t *testing.T) {
 
 	if _, err := adapter.GetONU(ctx, "1/1/1:1; reboot"); err == nil {
 		t.Fatal("expected invalid onu_id injection to fail")
+	}
+
+	uncfg, err := adapter.ListUnconfiguredONUs(ctx)
+	if err != nil {
+		t.Fatalf("ListUnconfiguredONUs error: %v", err)
+	}
+	if len(uncfg) != 2 {
+		t.Fatalf("expected 2 unconfigured ONUs, got %d: %+v", len(uncfg), uncfg)
+	}
+	if uncfg[0].OLTPort != "1/2/15" || uncfg[0].SN != "HWTC86F1BDB4" || uncfg[0].SNHex != "4857544386F1BDB4" {
+		t.Fatalf("unexpected first uncfg entry: %+v", uncfg[0])
+	}
+	if uncfg[1].OLTPort != "1/2/6" || uncfg[1].ONUIndex != "1/2/6:1" || uncfg[1].SN != "ZTEGC1234567" {
+		t.Fatalf("unexpected second uncfg entry: %+v", uncfg[1])
+	}
+}
+
+func TestParseUnconfiguredOutput_EmptyCode(t *testing.T) {
+	empty := ParseUnconfiguredOutput("%Code 62310-GPONSRV : No related information to show.")
+	if len(empty) != 0 {
+		t.Fatalf("expected empty slice, got %+v", empty)
 	}
 }

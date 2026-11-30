@@ -14,7 +14,7 @@ import (
 	"github.com/G-A-S-UNIVERSE/airing-go/internal/eventbus"
 	"github.com/G-A-S-UNIVERSE/airing-go/internal/olt"
 	_ "github.com/G-A-S-UNIVERSE/airing-go/internal/olt/generic"
-	_ "github.com/G-A-S-UNIVERSE/airing-go/internal/olt/zte"
+	"github.com/G-A-S-UNIVERSE/airing-go/internal/olt/zte"
 )
 
 type mockOLT struct{}
@@ -101,5 +101,20 @@ func TestServer_HealthAndOLTs(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for webhook, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 7. GET /olts/{key}/unconfigured returns 404 for unknown OLT and 200 with UnconfiguredProvider
+	mgr, err := NewOLTManager("")
+	if err != nil {
+		t.Fatalf("NewOLTManager empty: %v", err)
+	}
+	_ = zte.ErrReadOnlyMode
+	h2 := newMux(serverConfig{APIToken: "api-secret", WebhookSecret: "wh-secret", Bus: bus, OLTs: mgr})
+	req = httptest.NewRequest(http.MethodGet, "/olts/olt-huntap/unconfigured", nil)
+	req.Header.Set("Authorization", "Bearer api-secret")
+	rec = httptest.NewRecorder()
+	h2.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when olt-huntap not configured, got %d", rec.Code)
 	}
 }

@@ -46,6 +46,21 @@ type SummaryProvider interface {
 	GetSummary(ctx context.Context) (*OLTSummary, error)
 }
 
+// UnconfiguredONU represents an unauthorized/unconfigured ONU discovered on an OLT PON port.
+type UnconfiguredONU struct {
+	OLTPort  string `json:"olt_port"`
+	ONUIndex string `json:"onu_index"`
+	SN       string `json:"sn"`
+	SNHex    string `json:"sn_hex,omitempty"`
+	ONUType  string `json:"onu_type,omitempty"`
+	State    string `json:"state,omitempty"`
+}
+
+// UnconfiguredProvider is optionally implemented by adapters supporting unconfigured ONU discovery.
+type UnconfiguredProvider interface {
+	ListUnconfiguredONUs(ctx context.Context) ([]UnconfiguredONU, error)
+}
+
 // BaseOLTAdapter is the contract every vendor adapter must satisfy.
 type BaseOLTAdapter interface {
 	VendorKey() string

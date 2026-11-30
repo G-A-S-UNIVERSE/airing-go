@@ -256,6 +256,23 @@ func (m *OLTManager) GetONU(ctx context.Context, key, onuID string) (*olt.ONUSta
 	return st, http.StatusOK, nil
 }
 
+// ListUnconfiguredONUs queries unconfigured/unauthorized ONUs live (uncached) from the target OLT.
+func (m *OLTManager) ListUnconfiguredONUs(ctx context.Context, key string) ([]olt.UnconfiguredONU, int, error) {
+	_, ad, ok := m.getAdapter(key)
+	if !ok {
+		return nil, http.StatusNotFound, fmt.Errorf("olt %q not configured", key)
+	}
+	up, ok := ad.(olt.UnconfiguredProvider)
+	if !ok {
+		return nil, http.StatusNotImplemented, fmt.Errorf("olt %q does not support unconfigured ONU discovery", key)
+	}
+	list, err := up.ListUnconfiguredONUs(ctx)
+	if err != nil {
+		return nil, http.StatusBadGateway, err
+	}
+	return list, http.StatusOK, nil
+}
+
 func (m *OLTManager) RebootONU(ctx context.Context, key, onuID string) (int, error) {
 	if _, ad, ok := m.getAdapter(key); ok {
 		if err := ad.RebootONU(ctx, onuID); err != nil {
