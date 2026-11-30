@@ -273,6 +273,23 @@ func (m *OLTManager) ListUnconfiguredONUs(ctx context.Context, key string) ([]ol
 	return list, http.StatusOK, nil
 }
 
+// GetONUMAC queries the read-only MAC table for a single ONU (uncached, live).
+func (m *OLTManager) GetONUMAC(ctx context.Context, key, onuID string) (*olt.ONUMACReport, int, error) {
+	_, ad, ok := m.getAdapter(key)
+	if !ok {
+		return nil, http.StatusNotFound, fmt.Errorf("olt %q not configured", key)
+	}
+	mp, ok := ad.(olt.MACProvider)
+	if !ok {
+		return nil, http.StatusNotImplemented, fmt.Errorf("olt %q does not support MAC inspection", key)
+	}
+	rep, err := mp.GetONUMAC(ctx, onuID)
+	if err != nil {
+		return nil, http.StatusBadGateway, err
+	}
+	return rep, http.StatusOK, nil
+}
+
 func (m *OLTManager) RebootONU(ctx context.Context, key, onuID string) (int, error) {
 	if _, ad, ok := m.getAdapter(key); ok {
 		if err := ad.RebootONU(ctx, onuID); err != nil {

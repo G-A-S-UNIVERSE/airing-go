@@ -61,6 +61,28 @@ type UnconfiguredProvider interface {
 	ListUnconfiguredONUs(ctx context.Context) ([]UnconfiguredONU, error)
 }
 
+// MACEntry adalah satu entri MAC pada tabel MAC sebuah ONU.
+type MACEntry struct {
+	Address string `json:"address"`
+	VLAN    string `json:"vlan"`
+	Type    string `json:"type"`
+	Port    string `json:"port"`
+	VC      string `json:"vc,omitempty"`
+}
+
+// ONUMACReport adalah hasil inspeksi read-only tabel MAC satu ONU.
+type ONUMACReport struct {
+	ONUID string     `json:"onu_id"`
+	Count int        `json:"mac_count"`
+	MACs  []MACEntry `json:"macs"`
+	Phase string     `json:"phase,omitempty"`
+}
+
+// MACProvider is optionally implemented by adapters supporting per-ONU MAC table inspection.
+type MACProvider interface {
+	GetONUMAC(ctx context.Context, onuID string) (*ONUMACReport, error)
+}
+
 // BaseOLTAdapter is the contract every vendor adapter must satisfy.
 type BaseOLTAdapter interface {
 	VendorKey() string

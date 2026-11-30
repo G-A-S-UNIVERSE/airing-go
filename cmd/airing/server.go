@@ -134,6 +134,27 @@ func newMux(cfg serverConfig) http.Handler {
 		})
 	}))
 
+	// Catatan: ID ONU berformat "X/Y/Z:N" memuat slash, sehingga TIDAK boleh
+	// dipakai sebagai path segment (Go ServeMux tidak meng-decode %2F pada
+	// wildcard path). Karena itu onu_id diambil lewat query parameter.
+	mux.HandleFunc("GET /olts/{key}/onus/mac", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		onuID := r.URL.Query().Get("onu_id")
+		rep, status, err := cfg.OLTs.GetONUMAC(r.Context(), key, onuID)
+		if err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"key":       key,
+			"onu_id":    rep.ONUID,
+			"mac_count": rep.Count,
+			"macs":      rep.MACs,
+			"phase":     rep.Phase,
+			"read_only": true,
+		})
+	}))
+
 	mux.HandleFunc("POST /olts/{key}/reboot/{onuID}", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("key")
 		onuID := r.PathValue("onuID")
