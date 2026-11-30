@@ -18,6 +18,7 @@ import (
 	_ "github.com/G-A-S-UNIVERSE/airing-go/internal/olt/generic"
 	_ "github.com/G-A-S-UNIVERSE/airing-go/internal/olt/zte"
 	"github.com/G-A-S-UNIVERSE/airing-go/internal/rules"
+	"github.com/G-A-S-UNIVERSE/airing-go/pkg/aitriage"
 	"github.com/G-A-S-UNIVERSE/airing-go/pkg/notify"
 )
 
@@ -55,12 +56,27 @@ func main() {
 	enr := enricher.New(lnms, akv, 5*time.Second, logger)
 	eng := rules.New()
 	var notifier notify.Notifier = &slogNotifier{logger: logger}
+	var webhookOut notify.Notifier
 	if whURL := strings.TrimSpace(os.Getenv("AIRING_NOTIFY_WEBHOOK_URL")); whURL != "" {
+		webhookOut = notify.NewWebhook(whURL, os.Getenv("AIRING_NOTIFY_WEBHOOK_TOKEN"))
+		logger.Info("webhook notifier enabled")
+	}
+	aiClient := aitriage.New(aitriage.Config{
+		BaseURL: os.Getenv("AIRING_AI_BASE_URL"),
+		APIKey:  os.Getenv("AIRING_AI_API_KEY"),
+		Model:   os.Getenv("AIRING_AI_MODEL"),
+	})
+	if aiClient.Enabled() {
 		notifier = notify.Multi{
 			notifier,
-			notify.NewWebhook(whURL, os.Getenv("AIRING_NOTIFY_WEBHOOK_TOKEN")),
+			aitriage.NewNotifier(aiClient, webhookOut, logger),
 		}
-		logger.Info("webhook notifier enabled")
+		logger.Info("ai triage enabled", "model", aiClient.Model())
+	} else if webhookOut != nil {
+		notifier = notify.Multi{
+			notifier,
+			webhookOut,
+		}
 	}
 
 	olts, err := NewOLTManager(os.Getenv("AIRING_OLTS_JSON"))

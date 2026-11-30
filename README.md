@@ -15,8 +15,11 @@
 | Enrichment | **LibreNMS** | Device inventory, hardware/OS context, port status |
 | Traffic intel | **Akvorado** | Flow query & bandwidth saturation context (`POST /api/v0/console/graph/line`) |
 | Execution | **OLT adapters** | Vendor-neutral OLT fleet telemetry (`zte_c320` read-only CLI, `generic_cli` stub) |
+| AI triage *(optional)* | **Model Studio / Qwen (`pkg/aitriage`)** | Fail-open OpenAI-compatible incident root-cause & action enrichment (`qwen-plus` / `qwen-max`) |
 
-Outbound events flow through `pkg/notify.Notifier` (including the built-in generic `WebhookNotifier` enabled via `AIRING_NOTIFY_WEBHOOK_URL` and `AIRING_NOTIFY_WEBHOOK_TOKEN`) without hardcoding any external chatbox or CRM dependency.
+Outbound events flow through `pkg/notify.Notifier` (including `pkg/aitriage.Notifier` when `AIRING_AI_API_KEY` is configured and `pkg/notify.WebhookNotifier` via `AIRING_NOTIFY_WEBHOOK_URL`) without hardcoding any external chatbox or CRM dependency.
+
+> **AI Architecture & Solution Overview:** See [docs/AI_SOLUTION_DECK.md](docs/AI_SOLUTION_DECK.md) for how PT Ring Media Nusantara ([ring.net.id](https://ring.net.id)) pairs `airing-go` with **Alibaba Cloud Model Studio (Qwen)** for guarded FTTH/ISP operations.
 
 ---
 
@@ -28,7 +31,8 @@ flowchart LR
     BUS --> ENR["Parallel Enricher (5s)<br/>LibreNMS + Akvorado"]
     ENR --> RULES["RuleEngine<br/>OLT_DOWN · HIGH_BW · RESOLVED"]
     RULES --> OLT["OLTManager (60s TTL cache)<br/>ZTE C320 Read-Only CLI"]
-    RULES --> NOTIFY["notify.Multi<br/>slog + WebhookNotifier"]
+    RULES --> AI["pkg/aitriage (optional)<br/>Qwen / Model Studio"]
+    AI --> NOTIFY["notify.Multi<br/>slog + WebhookNotifier"]
 ```
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [api/openapi.yaml](api/openapi.yaml) for detailed contracts.
@@ -93,6 +97,9 @@ See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for systemd deployment and signed w
 | `ZABBIX_URL`, `ZABBIX_TOKEN` | Optional | Zabbix JSON-RPC client settings |
 | `AIRING_NOTIFY_WEBHOOK_URL` | Optional | Outbound JSON webhook target (`pkg/notify.WebhookNotifier`) |
 | `AIRING_NOTIFY_WEBHOOK_TOKEN` | Optional | Bearer token sent on outbound webhook POSTs |
+| `AIRING_AI_BASE_URL` | Optional (`https://dashscope-intl.aliyuncs.com/compatible-mode/v1`) | OpenAI-compatible base URL for `pkg/aitriage` |
+| `AIRING_AI_MODEL` | Optional (`qwen-plus`) | LLM model ID for warning/critical NOC event triage |
+| `AIRING_AI_API_KEY` | Optional | Enables `pkg/aitriage.Notifier` when set (empty = disabled) |
 | `AIRING_OLTS_JSON` | Optional | JSON array of read-only managed OLT instances |
 
 ---
@@ -116,8 +123,8 @@ CI automatically enforces `gofmt`, `go build`, `go vet`, `go test -race`, `golan
 | Repository | Description |
 |---|---|
 | **[G-A-S-UNIVERSE/airing](https://github.com/G-A-S-UNIVERSE/airing)** | Python FastAPI reference OLT management API (`v0.1.0`) |
-| **[gas-gatrapurna/fiberdoctor](https://github.com/gas-gatrapurna/fiberdoctor)** | Zero-dependency Go FTTH OLT diagnostics CLI & parsers |
-| **[gas-gatrapurna/fiber-route-kml](https://github.com/gas-gatrapurna/fiber-route-kml)** | Python FTTx optical route KML/KMZ & 1310/1550 nm link budget tool |
+| **[G-A-S-UNIVERSE/fiberdoctor](https://github.com/G-A-S-UNIVERSE/fiberdoctor)** | Zero-dependency Go FTTH OLT diagnostics CLI & parsers |
+| **[G-A-S-UNIVERSE/fiber-route-kml](https://github.com/G-A-S-UNIVERSE/fiber-route-kml)** | Python FTTx optical route KML/KMZ & 1310/1550 nm link budget tool |
 
 ---
 
