@@ -48,7 +48,12 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [api/openapi.yaml](api/open
 | `GET` | `/olts` | `Authorization: Bearer` | List configured OLT fleet and registered adapters |
 | `GET` | `/olts/{key}/summary` | `Authorization: Bearer` | Cached read-only OLT chassis/ONU summary (`?refresh=1` bypasses TTL) |
 | `GET` | `/olts/{key}/onus` | `Authorization: Bearer` | Cached ONU list (`?status=` filter, `?refresh=1`) |
-| `GET` | `/olts/{key}/onus/{onuID}` | `Authorization: Bearer` | Single ONU telemetry lookup |
+| `GET` | `/olts/{key}/onu?onu_id=X/Y/Z:N` | `Authorization: Bearer` | Single ONU status & Rx power lookup (canonical query-param route) |
+| `GET` | `/olts/{key}/onus/{onuID}` | `Authorization: Bearer` | Legacy single ONU lookup (requires `%2F`-encoded `onuID`) |
+| `GET` | `/olts/{key}/onus/mac?onu_id=X/Y/Z:N` | `Authorization: Bearer` | Read-only per-ONU MAC table & phase state |
+| `GET` | `/olts/{key}/onu-detail?onu_id=X/Y/Z:N` | `Authorization: Bearer` | Full read-only ONU snapshot (state, detail-info, MAC, per-ONU Rx power) |
+| `GET` | `/olts/{key}/unconfigured` | `Authorization: Bearer` | Read-only unconfigured/unauthorized ONU discovery |
+| `GET` | `/olts/{key}/config-snapshot` | `Authorization: Bearer` | Read-only OLT running-config snapshot (truncated at 200 KB) |
 | `POST` | `/olts/{key}/reboot/{onuID}` | `Authorization: Bearer` | Dispatches adapter reboot action when supported |
 
 ---

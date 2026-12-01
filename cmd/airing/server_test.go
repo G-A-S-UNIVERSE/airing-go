@@ -23,7 +23,9 @@ func (m *mockOLT) VendorKey() string                                          { 
 func (m *mockOLT) Connect(_ context.Context) error                            { return nil }
 func (m *mockOLT) Disconnect(_ context.Context) error                         { return nil }
 func (m *mockOLT) ListONUs(_ context.Context) ([]olt.ONUStatus, error)        { return nil, nil }
-func (m *mockOLT) GetONU(_ context.Context, _ string) (*olt.ONUStatus, error) { return nil, nil }
+func (m *mockOLT) GetONU(_ context.Context, onuID string) (*olt.ONUStatus, error) {
+	return &olt.ONUStatus{ONUID: onuID, Status: "online", RxPower: -18.5}, nil
+}
 func (m *mockOLT) RebootONU(_ context.Context, _ string) error                { return nil }
 
 func TestServer_HealthAndOLTs(t *testing.T) {
@@ -116,5 +118,36 @@ func TestServer_HealthAndOLTs(t *testing.T) {
 	h2.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 when olt-huntap not configured, got %d", rec.Code)
+	}
+
+	// 8. GET /olts/{key}/onu?onu_id=... (canonical query-param route) & legacy /onus/{onuID}
+	mgr.units["mock_olt"] = ConfiguredOLT{Key: "mock_olt", Vendor: "mock_olt"}
+	mgr.adapters["mock_olt"] = &mockOLT{}
+
+	// Missing onu_id -> 400
+	req = httptest.NewRequest(http.MethodGet, "/olts/mock_olt/onu", nil)
+	req.Header.Set("Authorization", "Bearer api-secret")
+	rec = httptest.NewRecorder()
+	h2.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when onu_id missing, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Valid query param with slashes -> 200 and intact onu_id
+	req = httptest.NewRequest(http.MethodGet, "/olts/mock_olt/onu?onu_id=1%2F2%2F6%3A52", nil)
+	req.Header.Set("Authorization", "Bearer api-secret")
+	rec = httptest.NewRecorder()
+	h2.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"onu_id":"1/2/6:52"`) {
+		t.Fatalf("expected 200 with intact onu_id on /onu, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Backward-compatible legacy %2F path segment -> 200
+	req = httptest.NewRequest(http.MethodGet, "/olts/mock_olt/onus/1%2F2%2F6%3A52", nil)
+	req.Header.Set("Authorization", "Bearer api-secret")
+	rec = httptest.NewRecorder()
+	h2.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"onu_id":"1/2/6:52"`) {
+		t.Fatalf("expected 200 on legacy /onus/%%2F route, got %d: %s", rec.Code, rec.Body.String())
 	}
 }

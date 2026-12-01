@@ -150,7 +150,13 @@ func (a *ZteC320Adapter) GetONU(ctx context.Context, onuID string) (*olt.ONUStat
 		return nil, err
 	}
 	cleanID := strings.TrimSpace(onuID)
-	cmdState := "show gpon onu state gpon-onu_" + cleanID
+	port, idx, err := splitONUID(cleanID)
+	if err != nil {
+		return nil, err
+	}
+	// ZTE C320 V2.1.0 rejects "show gpon onu state gpon-onu_<id>" with %Error 20202;
+	// valid syntax is "show gpon onu state gpon-olt_<port> <index>".
+	cmdState := "show gpon onu state gpon-olt_" + port + " " + idx
 	cmdPower := "show pon power onu-rx gpon-onu_" + cleanID
 	outputs, err := a.execReadOnly(ctx, []string{cmdState, cmdPower})
 	if err != nil {
@@ -160,6 +166,8 @@ func (a *ZteC320Adapter) GetONU(ctx context.Context, onuID string) (*olt.ONUStat
 	st := &olt.ONUStatus{ONUID: cleanID, Status: "unknown"}
 	if len(onus) > 0 {
 		*st = onus[0]
+	} else if phase := parsePhaseState(outputs[cmdState]); phase != "" {
+		st.Status = mapPhaseState(phase)
 	}
 	if rx, ok := parseRxPowerDBm(outputs[cmdPower]); ok {
 		st.RxPower = rx

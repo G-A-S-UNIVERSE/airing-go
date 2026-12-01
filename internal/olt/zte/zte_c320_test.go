@@ -108,7 +108,8 @@ func startMockZTEServer(t *testing.T) (host string, port int, stop func()) {
 								"1/1/1:4     enable       disable     OffLine      1(GPON)\r\nOLT-LAB-01#",
 						))
 					case strings.HasPrefix(cmd, "show gpon onu state gpon-onu_"):
-						_, _ = c.Write([]byte("\r\n1/1/1:1 enable enable working 1(GPON)\r\nOLT-LAB-01#"))
+						// ZTE C320 V2.1.0 rejects gpon-onu_<id> form; guard against regressions.
+						_, _ = c.Write([]byte("\r\n%Error 20202: Invalid input\r\nOLT-LAB-01#"))
 					case cmd == "show mac gpon onu gpon-onu_1/2/6:52":
 						_, _ = c.Write([]byte(
 							"\r\nTotal mac address : 1\r\n" +
@@ -135,8 +136,12 @@ func startMockZTEServer(t *testing.T) (host string, port int, stop func()) {
 								"--------------------------------------------------------------\r\n" +
 								"1/1/1:1     enable       enable      working      1(GPON)\r\nOLT-LAB-01#",
 						))
-					case cmd == "show pon power onu-rx gpon-olt_1/2/6":
+					case cmd == "show pon power onu-rx gpon-onu_1/2/6:52":
 						_, _ = c.Write([]byte("\r\nOnu Rx optical power: -21.350(dbm)\r\nOLT-LAB-01#"))
+					case cmd == "show pon power onu-rx gpon-olt_1/2/6":
+						// Port-level output lists all ONUs on the port; ONU :1 appears first.
+						// Returning a distinct value ensures GetONUDetail uses per-ONU gpon-onu_<id>.
+						_, _ = c.Write([]byte("\r\ngpon-onu_1/2/6:1    -9.980(dbm)\r\ngpon-onu_1/2/6:52   -21.350(dbm)\r\nOLT-LAB-01#"))
 					case strings.HasPrefix(cmd, "show pon power onu-rx"):
 						_, _ = c.Write([]byte("\r\nOnu Rx optical power: -19.450(dbm)\r\nOLT-LAB-01#"))
 					case cmd == "show gpon onu uncfg":
@@ -225,6 +230,14 @@ func TestZteC320Adapter_MockTelnetReadOnly(t *testing.T) {
 	}
 	if onu.Status != "online" || onu.RxPower != -19.45 {
 		t.Fatalf("unexpected ONU detail: %+v", onu)
+	}
+
+	onu52, err := adapter.GetONU(ctx, "1/2/6:52")
+	if err != nil {
+		t.Fatalf("GetONU 1/2/6:52 error: %v", err)
+	}
+	if onu52.ONUID != "1/2/6:52" || onu52.Status != "online" || onu52.RxPower != -21.35 {
+		t.Fatalf("unexpected ONU 1/2/6:52 detail: %+v", onu52)
 	}
 
 	if _, err := adapter.GetONU(ctx, "1/1/1:1; reboot"); err == nil {

@@ -108,9 +108,30 @@ func newMux(cfg serverConfig) http.Handler {
 		})
 	}))
 
+	// Canonical query-param route for single-ONU telemetry: ONU IDs ("X/Y/Z:N")
+	// contain slashes that break unescaped path segments and proxies that normalize %2F.
+	mux.HandleFunc("GET /olts/{key}/onu", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		onuID := strings.TrimSpace(r.URL.Query().Get("onu_id"))
+		if onuID == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing required query parameter: onu_id"})
+			return
+		}
+		st, status, err := cfg.OLTs.GetONU(r.Context(), key, onuID)
+		if err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+	}))
+
+	// Legacy path-segment route retained for backward compatibility (requires %2F-encoded onuID).
 	mux.HandleFunc("GET /olts/{key}/onus/{onuID}", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("key")
-		onuID := r.PathValue("onuID")
+		onuID := strings.TrimSpace(r.URL.Query().Get("onu_id"))
+		if onuID == "" {
+			onuID = r.PathValue("onuID")
+		}
 		st, status, err := cfg.OLTs.GetONU(r.Context(), key, onuID)
 		if err != nil {
 			writeJSON(w, status, map[string]string{"error": err.Error()})

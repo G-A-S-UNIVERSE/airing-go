@@ -16,7 +16,7 @@ const maxConfigSnapshotBytes = 200000
 
 var (
 	// reDetailDistance menangkap nilai "ONU Distance" seperti "315m" atau "1.2km".
-	reDetailDistance = regexp.MustCompile(`(?i)^([0-9]+([.][0-9]+)?) *(km|m)`)
+	reDetailDistance = regexp.MustCompile(`(?i)^([0-9]+(?:[.][0-9]+)?) *(km|m)`)
 )
 
 // GetONUDetail mengambil snapshot lengkap satu ONU dalam SATU sesi telnet.
@@ -26,7 +26,7 @@ var (
 //	show gpon onu state gpon-olt_<port> <index>   -> phase_state
 //	show gpon onu detail-info gpon-onu_<onuID>    -> sn, type, name, desc, distance, uptime
 //	show mac gpon onu gpon-onu_<onuID>            -> mac_count + macs
-//	show pon power onu-rx gpon-olt_<port>         -> rx_power_dbm
+//	show pon power onu-rx gpon-onu_<onuID>        -> rx_power_dbm (spesifik ONU target)
 //
 // Bila perintah detail-info gagal (mis. ONU tidak terdaftar), fungsi tetap
 // mengembalikan detail parsial (phase_state dari perintah state) tanpa error.
@@ -44,7 +44,7 @@ func (a *ZteC320Adapter) GetONUDetail(ctx context.Context, onuID string) (*olt.O
 	cmdState := "show gpon onu state gpon-olt_" + port + " " + idx
 	cmdDetail := "show gpon onu detail-info gpon-onu_" + cleanID
 	cmdMAC := "show mac gpon onu gpon-onu_" + cleanID
-	cmdPower := "show pon power onu-rx gpon-olt_" + port
+	cmdPower := "show pon power onu-rx gpon-onu_" + cleanID
 
 	// SATU sesi telnet untuk keempat perintah. Kegagalan CLI pada
 	// detail-info (mis. "%Error 20202") TIDAK menggagalkan perintah lain,

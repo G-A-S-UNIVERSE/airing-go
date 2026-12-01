@@ -173,3 +173,23 @@ func TestTruncateConfig(t *testing.T) {
 		t.Fatalf("config pendek tidak boleh diubah: %q truncated=%v", out, truncated)
 	}
 }
+
+func TestParseDistanceMeters(t *testing.T) {
+	cases := []struct {
+		in   string
+		want int
+	}{
+		{"315m", 315},
+		{"315 m", 315},
+		{"1.2km", 1200},
+		{"2km", 2000},
+		{"0.55 km", 550},
+		{"", 0},
+		{"unknown", 0},
+	}
+	for _, tc := range cases {
+		if got := parseDistanceMeters(tc.in); got != tc.want {
+			t.Errorf("parseDistanceMeters(%q) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+}
