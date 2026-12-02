@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -326,30 +327,80 @@ func newMux(cfg serverConfig) http.Handler {
 	}))
 
 	// Phase 2B write guards: blocked (403 Forbidden) whenever OLT_WRITE_ENABLED != true.
-	blockWriteIfDisabled := func(w http.ResponseWriter, _ *http.Request) {
-		if !cfg.WriteEnabled {
-			writeJSON(w, http.StatusForbidden, map[string]any{
-				"error":         "write_disabled",
-				"write_enabled": false,
-				"read_only":     true,
-			})
-			return
-		}
-		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "phase 2B write execution not yet enabled"})
+	handleGatedWrite := func(forcedAction string) http.HandlerFunc {
+		return requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
+			if !cfg.WriteEnabled {
+				writeJSON(w, http.StatusForbidden, map[string]any{
+					"error":         "write_disabled",
+					"write_enabled": false,
+					"read_only":     true,
+				})
+				return
+			}
+			key := r.PathValue("key")
+			var envelope struct {
+				ConfirmToken string                `json:"confirm_token"`
+				Request      *olt.ProvisionRequest `json:"request"`
+				olt.ProvisionRequest
+			}
+			body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "failed reading request body"})
+				return
+			}
+			if len(strings.TrimSpace(string(body))) > 0 {
+				if err := json.Unmarshal(body, &envelope); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+					return
+				}
+			}
+			req := envelope.ProvisionRequest
+			if envelope.Request != nil {
+				req = *envelope.Request
+			}
+			if forcedAction != "" {
+				req.Action = forcedAction
+			}
+			if strings.TrimSpace(req.ONUID) == "" {
+				if qid := strings.TrimSpace(r.URL.Query().Get("onu_id")); qid != "" {
+					req.ONUID = qid
+				} else if pid := strings.TrimSpace(r.PathValue("onuID")); pid != "" {
+					req.ONUID = pid
+				}
+			}
+			if strings.TrimSpace(req.ConfirmSN) == "" {
+				if qcsn := strings.TrimSpace(r.URL.Query().Get("confirm_sn")); qcsn != "" {
+					req.ConfirmSN = qcsn
+				}
+			}
+			confirmToken := strings.TrimSpace(envelope.ConfirmToken)
+			if confirmToken == "" {
+				if htok := strings.TrimSpace(r.Header.Get("X-OLT-Confirm-Token")); htok != "" {
+					confirmToken = htok
+				} else if qtok := strings.TrimSpace(r.URL.Query().Get("confirm_token")); qtok != "" {
+					confirmToken = qtok
+				}
+			}
+			if confirmToken == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing required confirm_token"})
+				return
+			}
+			res, status, err := cfg.OLTs.ApplyProvision(r.Context(), key, req, confirmToken)
+			if err != nil {
+				writeJSON(w, status, map[string]any{"error": err.Error(), "result": res})
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
+		})
 	}
-	mux.HandleFunc("POST /olts/{key}/provision/apply", requireBearer(cfg.APIToken, blockWriteIfDisabled))
-	mux.HandleFunc("DELETE /olts/{key}/onu", requireBearer(cfg.APIToken, blockWriteIfDisabled))
-
-	mux.HandleFunc("POST /olts/{key}/reboot/{onuID}", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
-		key := r.PathValue("key")
-		onuID := r.PathValue("onuID")
-		status, err := cfg.OLTs.RebootONU(r.Context(), key, onuID)
-		if err != nil {
-			writeJSON(w, status, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-	}))
+	mux.HandleFunc("POST /olts/{key}/provision/apply", handleGatedWrite(""))
+	mux.HandleFunc("POST /olts/{key}/onu/replace-sn", handleGatedWrite("replace_sn"))
+	mux.HandleFunc("PATCH /olts/{key}/onu/service", handleGatedWrite("update_service"))
+	mux.HandleFunc("POST /olts/{key}/onu/port-state", handleGatedWrite("port_state"))
+	mux.HandleFunc("POST /olts/{key}/onu/reboot", handleGatedWrite("reboot"))
+	mux.HandleFunc("DELETE /olts/{key}/onu", handleGatedWrite("unprovision"))
+	// Legacy reboot route gated identically to close unconfirmed bypass.
+	mux.HandleFunc("POST /olts/{key}/reboot/{onuID}", handleGatedWrite("reboot"))
 
 	return mux
 }

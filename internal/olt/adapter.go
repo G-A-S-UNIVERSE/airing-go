@@ -179,9 +179,10 @@ type RemoteONUInfo struct {
 
 // ProvisionRequest carries validated inputs for dry-run CLI rendering (and gated Phase 2B).
 type ProvisionRequest struct {
-	Action      string `json:"action"` // authorize_bridge | authorize_pppoe | authorize_trunk | replace_sn | update_service | port_state | reboot | unprovision
+	Action      string `json:"action"` // authorize_bridge | authorize_pppoe | authorize_trunk | replace_sn | update_service | port_state | reboot | unprovision | factory_reset
 	ONUID       string `json:"onu_id"`
 	SN          string `json:"sn,omitempty"`
+	ConfirmSN   string `json:"confirm_sn,omitempty"`
 	ONUType     string `json:"onu_type,omitempty"`
 	Name        string `json:"name,omitempty"`
 	Description string `json:"description,omitempty"`
@@ -196,6 +197,10 @@ type ProvisionRequest struct {
 	PPPoEPass   string `json:"pppoe_pass,omitempty"`
 	VLANProfile string `json:"vlan_profile,omitempty"`
 	ACSEnable   bool   `json:"acs_enable,omitempty"`
+	TR069VLAN   int    `json:"tr069_vlan,omitempty"`
+	ACSURL      string `json:"acs_url,omitempty"`
+	ACSUser     string `json:"acs_user,omitempty"`
+	ACSPass     string `json:"acs_pass,omitempty"`
 	ONTBrand    string `json:"ont_brand,omitempty"` // zte | huawei | fiberhome
 	SaveFlash   bool   `json:"save_flash,omitempty"`
 }
@@ -206,6 +211,16 @@ type ProvisionPreview struct {
 	ConfirmToken string   `json:"confirm_token"`
 	Commands     []string `json:"commands"`
 	ExpiresAt    string   `json:"expires_at"`
+}
+
+// ProvisionResult represents the outcome of a gated write execution on an OLT.
+type ProvisionResult struct {
+	OK           bool   `json:"ok"`
+	Action       string `json:"action"`
+	ONUID        string `json:"onu_id"`
+	BackupConfig string `json:"backup_config,omitempty"`
+	Output       string `json:"output"`
+	SavedFlash   bool   `json:"saved_flash"`
 }
 
 // TrapEvent represents a normalized SNMPv2c trap from an OLT (offline/online ONU alert).
@@ -245,6 +260,12 @@ type RemoteONUDiagProvider interface {
 // ProvisionPreviewProvider generates read-only dry-run CLI previews without modifying OLT state.
 type ProvisionPreviewProvider interface {
 	PreviewProvision(ctx context.Context, req ProvisionRequest) (*ProvisionPreview, error)
+}
+
+// ProvisioningProvider executes gated provisioning writes after confirm_token validation and pre-backup.
+type ProvisioningProvider interface {
+	ProvisionPreviewProvider
+	ApplyProvision(ctx context.Context, req ProvisionRequest, confirmToken string) (*ProvisionResult, error)
 }
 
 // BaseOLTAdapter is the contract every vendor adapter must satisfy.

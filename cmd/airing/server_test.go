@@ -66,31 +66,15 @@ func TestServer_HealthAndOLTs(t *testing.T) {
 		t.Fatalf("expected >=2 OLT adapters, got %v (err=%v)", olts, err)
 	}
 
-	// 4. POST /olts/unknown/reboot/1 -> 404
-	req = httptest.NewRequest(http.MethodPost, "/olts/unknown/reboot/1", nil)
-	req.Header.Set("Authorization", "Bearer api-secret")
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 for unknown OLT, got %d", rec.Code)
-	}
-
-	// 5a. POST /olts/mock_olt/reboot/1 -> 200
-	req = httptest.NewRequest(http.MethodPost, "/olts/mock_olt/reboot/1", nil)
-	req.Header.Set("Authorization", "Bearer api-secret")
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
-		t.Fatalf("expected 200 for mock_olt reboot, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	// 5b. POST /olts/zte_c320/reboot/1 -> 502 (stub unimplemented)
-	req = httptest.NewRequest(http.MethodPost, "/olts/zte_c320/reboot/1", nil)
-	req.Header.Set("Authorization", "Bearer api-secret")
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadGateway {
-		t.Fatalf("expected 502 for unimplemented zte_c320 reboot, got %d: %s", rec.Code, rec.Body.String())
+	// 4 & 5. Legacy POST /olts/{key}/reboot/{onuID} MUST be blocked (403 write_disabled) when WriteEnabled=false
+	for _, key := range []string{"unknown", "mock_olt", "zte_c320"} {
+		req = httptest.NewRequest(http.MethodPost, "/olts/"+key+"/reboot/1", nil)
+		req.Header.Set("Authorization", "Bearer api-secret")
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"write_disabled"`) {
+			t.Fatalf("expected 403 write_disabled for /olts/%s/reboot/1, got %d: %s", key, rec.Code, rec.Body.String())
+		}
 	}
 
 	// 6. POST /webhooks/zabbix with valid HMAC -> 200

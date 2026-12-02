@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/G-A-S-UNIVERSE/airing-go/internal/olt"
@@ -20,8 +21,17 @@ func init() {
 	})
 }
 
-// ErrReadOnlyMode indicates write/reboot operations are permanently blocked by strict read-only policy.
+// ErrReadOnlyMode indicates write/reboot operations are blocked under read-only policy.
 var ErrReadOnlyMode = errors.New("zte_c320: write/reboot disabled (strict read-only mode)")
+
+// ErrDestructiveWriteDisabled indicates Wave 3B actions (unprovision/factory_reset) require explicit destructive flag.
+var ErrDestructiveWriteDisabled = errors.New("zte_c320: destructive write disabled (set OLT_DESTRUCTIVE_WRITE_ENABLED=true)")
+
+// ErrInvalidConfirmToken indicates missing, unknown, expired, replayed, or payload-mismatched confirm_token.
+var ErrInvalidConfirmToken = errors.New("zte_c320: invalid, expired, mismatched, or already-used confirm_token")
+
+// ErrPreWriteBackupFailed indicates pre-write ONU config snapshot failed so CLI configuration was aborted.
+var ErrPreWriteBackupFailed = errors.New("zte_c320: pre-write backup failed; write aborted")
 
 var (
 	rePromptLine    = regexp.MustCompile(`(?m)^[A-Za-z][A-Za-z0-9_.\-]*[#>\]]\s*$`)
@@ -68,30 +78,36 @@ func validateONUID(onuID string) error {
 	return nil
 }
 
-// Config holds ZTE C320 Telnet CLI and optional SNMPv2c connection parameters.
+// Config holds ZTE C320 Telnet CLI, SNMPv2c, and gated write policy parameters.
 type Config struct {
-	Host            string
-	Port            int // default 23
-	Username        string
-	Password        string
-	Timeout         time.Duration // default 15s
-	SNMPCommunity   string
-	SNMPPort        int    // default 161
-	FirmwareProfile string // "c320_v21" (default) | "c320_v125"
+	Host                    string
+	Port                    int // default 23
+	Username                string
+	Password                string
+	Timeout                 time.Duration // default 15s
+	SNMPCommunity           string
+	SNMPPort                int    // default 161
+	FirmwareProfile         string // "c320_v21" (default) | "c320_v125"
+	WriteEnabled            bool
+	DestructiveWriteEnabled bool
 }
 
-// ZteC320Adapter reads ZTE C320 OLT telemetry over Telnet CLI and SNMP in strict read-only mode.
+// ZteC320Adapter reads ZTE C320 OLT telemetry over Telnet CLI and SNMP, and supports gated Phase 2B writes when enabled.
 type ZteC320Adapter struct {
-	host            string
-	port            int
-	user            string
-	pass            string
-	timeout         time.Duration
-	snmpCommunity   string
-	snmpPort        int
-	firmwareProfile string
-	snmpWalker      snmpWalker
-	snmpSF          singleflightGroup
+	host                    string
+	port                    int
+	user                    string
+	pass                    string
+	timeout                 time.Duration
+	snmpCommunity           string
+	snmpPort                int
+	firmwareProfile         string
+	writeEnabled            bool
+	destructiveWriteEnabled bool
+	tokenMu                 sync.Mutex
+	tokenStore              *previewTokenStore
+	snmpWalker              snmpWalker
+	snmpSF                  singleflightGroup
 }
 
 // New creates a ZteC320Adapter from Config.
@@ -113,14 +129,17 @@ func New(cfg Config) *ZteC320Adapter {
 		fw = FirmwareProfileV21
 	}
 	return &ZteC320Adapter{
-		host:            strings.TrimSpace(cfg.Host),
-		port:            port,
-		user:            cfg.Username,
-		pass:            cfg.Password,
-		timeout:         timeout,
-		snmpCommunity:   strings.TrimSpace(cfg.SNMPCommunity),
-		snmpPort:        snmpPort,
-		firmwareProfile: fw,
+		host:                    strings.TrimSpace(cfg.Host),
+		port:                    port,
+		user:                    cfg.Username,
+		pass:                    cfg.Password,
+		timeout:                 timeout,
+		snmpCommunity:           strings.TrimSpace(cfg.SNMPCommunity),
+		snmpPort:                snmpPort,
+		firmwareProfile:         fw,
+		writeEnabled:            cfg.WriteEnabled,
+		destructiveWriteEnabled: cfg.DestructiveWriteEnabled,
+		tokenStore:              newPreviewTokenStore(),
 	}
 }
 

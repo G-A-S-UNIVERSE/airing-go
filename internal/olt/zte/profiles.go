@@ -79,7 +79,7 @@ func ParseVLANProfiles(raw string) []string {
 	return out
 }
 
-// ParseONUTypes parses `show onu-type gpon` output.
+// ParseONUTypes parses `show onu-type gpon` output (supports both C320 V2.1.0 multiline blocks and legacy table format).
 func ParseONUTypes(raw string) []string {
 	out := make([]string, 0)
 	seen := make(map[string]bool)
@@ -88,19 +88,19 @@ func ParseONUTypes(raw string) []string {
 		if trimmed == "" || strings.HasPrefix(trimmed, "-") || strings.HasPrefix(trimmed, "%") {
 			continue
 		}
-		low := strings.ToLower(trimmed)
-		if strings.HasPrefix(low, "onu type") || strings.HasPrefix(low, "pon type") || strings.HasPrefix(low, "type name") {
-			continue
-		}
 		if strings.Contains(trimmed, ":") {
 			if idx := strings.Index(trimmed, ":"); idx > 0 {
 				k := strings.ToLower(strings.TrimSpace(trimmed[:idx]))
 				v := strings.TrimSpace(trimmed[idx+1:])
-				if (k == "onu type" || k == "type" || k == "type name") && v != "" && !seen[v] {
+				if (k == "onu type name" || k == "onu type" || k == "type" || k == "type name") && v != "" && !seen[v] {
 					seen[v] = true
 					out = append(out, v)
 				}
 			}
+			continue
+		}
+		low := strings.ToLower(trimmed)
+		if strings.HasPrefix(low, "onu type") || strings.HasPrefix(low, "pon type") || strings.HasPrefix(low, "type name") {
 			continue
 		}
 		fields := strings.Fields(trimmed)

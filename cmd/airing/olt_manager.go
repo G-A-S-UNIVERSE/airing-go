@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -52,27 +53,36 @@ type cachedProfiles struct {
 	expiresAt time.Time
 }
 
-// OLTManager caches read-only telemetry from configured OLT instances.
+// OLTManager caches read-only telemetry and dispatches policy-gated OLT commands.
 type OLTManager struct {
-	mu            sync.RWMutex
-	units         map[string]ConfiguredOLT
-	order         []string
-	adapters      map[string]olt.BaseOLTAdapter
-	sumCache      map[string]cachedSummary
-	onuCache      map[string]cachedONUs
-	cardsCache    map[string]cachedCardsUplinks
-	profilesCache map[string]cachedProfiles
+	mu                      sync.RWMutex
+	writeEnabled            bool
+	destructiveWriteEnabled bool
+	units                   map[string]ConfiguredOLT
+	order                   []string
+	adapters                map[string]olt.BaseOLTAdapter
+	sumCache                map[string]cachedSummary
+	onuCache                map[string]cachedONUs
+	cardsCache              map[string]cachedCardsUplinks
+	profilesCache           map[string]cachedProfiles
 }
 
-// NewOLTManager parses AIRING_OLTS_JSON; empty string yields an empty manager.
+// NewOLTManager parses AIRING_OLTS_JSON in strict read-only mode; empty string yields an empty manager.
 func NewOLTManager(rawJSON string) (*OLTManager, error) {
+	return NewOLTManagerWithOptions(rawJSON, false, false)
+}
+
+// NewOLTManagerWithOptions parses AIRING_OLTS_JSON with explicit Phase 2B write policy flags.
+func NewOLTManagerWithOptions(rawJSON string, writeEnabled, destructiveWriteEnabled bool) (*OLTManager, error) {
 	mgr := &OLTManager{
-		units:         make(map[string]ConfiguredOLT),
-		adapters:      make(map[string]olt.BaseOLTAdapter),
-		sumCache:      make(map[string]cachedSummary),
-		onuCache:      make(map[string]cachedONUs),
-		cardsCache:    make(map[string]cachedCardsUplinks),
-		profilesCache: make(map[string]cachedProfiles),
+		writeEnabled:            writeEnabled,
+		destructiveWriteEnabled: destructiveWriteEnabled,
+		units:                   make(map[string]ConfiguredOLT),
+		adapters:                make(map[string]olt.BaseOLTAdapter),
+		sumCache:                make(map[string]cachedSummary),
+		onuCache:                make(map[string]cachedONUs),
+		cardsCache:              make(map[string]cachedCardsUplinks),
+		profilesCache:           make(map[string]cachedProfiles),
 	}
 	trimmed := strings.TrimSpace(rawJSON)
 	if trimmed == "" {
@@ -101,7 +111,7 @@ func NewOLTManager(rawJSON string) (*OLTManager, error) {
 		if cfg.TimeoutSec <= 0 {
 			cfg.TimeoutSec = 15
 		}
-		adapter, err := buildAdapterForConfig(cfg)
+		adapter, err := buildAdapterForConfig(cfg, writeEnabled, destructiveWriteEnabled)
 		if err != nil {
 			return nil, fmt.Errorf("olt %q: %w", key, err)
 		}
@@ -112,18 +122,20 @@ func NewOLTManager(rawJSON string) (*OLTManager, error) {
 	return mgr, nil
 }
 
-func buildAdapterForConfig(cfg ConfiguredOLT) (olt.BaseOLTAdapter, error) {
+func buildAdapterForConfig(cfg ConfiguredOLT, writeEnabled, destructiveWriteEnabled bool) (olt.BaseOLTAdapter, error) {
 	switch cfg.Vendor {
 	case "zte_c320":
 		return zte.New(zte.Config{
-			Host:            cfg.Host,
-			Port:            cfg.Port,
-			Username:        cfg.Username,
-			Password:        cfg.Password,
-			Timeout:         time.Duration(cfg.TimeoutSec) * time.Second,
-			SNMPCommunity:   cfg.SNMPCommunity,
-			SNMPPort:        cfg.SNMPPort,
-			FirmwareProfile: cfg.FirmwareProfile,
+			Host:                    cfg.Host,
+			Port:                    cfg.Port,
+			Username:                cfg.Username,
+			Password:                cfg.Password,
+			Timeout:                 time.Duration(cfg.TimeoutSec) * time.Second,
+			SNMPCommunity:           cfg.SNMPCommunity,
+			SNMPPort:                cfg.SNMPPort,
+			FirmwareProfile:         cfg.FirmwareProfile,
+			WriteEnabled:            writeEnabled,
+			DestructiveWriteEnabled: destructiveWriteEnabled,
 		}), nil
 	default:
 		return olt.New(cfg.Vendor)
@@ -519,4 +531,40 @@ func (m *OLTManager) PreviewProvision(ctx context.Context, key string, req olt.P
 		return nil, http.StatusBadRequest, err
 	}
 	return prev, http.StatusOK, nil
+}
+
+// ApplyProvision executes a gated Phase 2B write after checking write policy,
+// confirm_token binding, and pre-write backup.
+func (m *OLTManager) ApplyProvision(ctx context.Context, key string, req olt.ProvisionRequest, confirmToken string) (*olt.ProvisionResult, int, error) {
+	if m == nil || !m.writeEnabled {
+		return nil, http.StatusForbidden, zte.ErrReadOnlyMode
+	}
+	_, ad, ok := m.getAdapter(key)
+	if !ok {
+		return nil, http.StatusNotFound, fmt.Errorf("olt %q not configured", key)
+	}
+	pp, ok := ad.(olt.ProvisioningProvider)
+	if !ok {
+		return nil, http.StatusNotImplemented, fmt.Errorf("olt %q does not support gated provisioning writes", key)
+	}
+	res, err := pp.ApplyProvision(ctx, req, confirmToken)
+	if err != nil {
+		switch {
+		case errors.Is(err, zte.ErrReadOnlyMode), errors.Is(err, zte.ErrDestructiveWriteDisabled):
+			return res, http.StatusForbidden, err
+		case errors.Is(err, zte.ErrInvalidConfirmToken):
+			return res, http.StatusBadRequest, err
+		case errors.Is(err, zte.ErrPreWriteBackupFailed):
+			return res, http.StatusBadGateway, err
+		case strings.Contains(err.Error(), "invalid ") || strings.Contains(err.Error(), "unsupported ") || strings.Contains(err.Error(), "confirm_sn"):
+			return res, http.StatusBadRequest, err
+		default:
+			return res, http.StatusBadGateway, err
+		}
+	}
+	m.mu.Lock()
+	delete(m.sumCache, key)
+	delete(m.onuCache, key)
+	m.mu.Unlock()
+	return res, http.StatusOK, nil
 }

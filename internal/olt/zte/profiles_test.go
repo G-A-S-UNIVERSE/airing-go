@@ -45,3 +45,27 @@ func TestProfilesAndCardTemperatureParsing(t *testing.T) {
 		t.Fatalf("unexpected card[1]: %+v", cards[1])
 	}
 }
+
+func TestParseONUTypesC320V21Multiline(t *testing.T) {
+	raw := `
+ONU type name:          ALL
+PON type:               gpon
+Description:            Generic ONT
+
+ONU type name:          FD511GD
+PON type:               gpon
+
+ONU type name:          HG8010H
+PON type:               gpon
+`
+	got := ParseONUTypes(raw)
+	want := []string{"ALL", "FD511GD", "HG8010H"}
+	if len(got) != len(want) {
+		t.Fatalf("expected %v, got %v", want, got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("index %d: expected %q, got %q (all=%v)", i, want[i], got[i], got)
+		}
+	}
+}

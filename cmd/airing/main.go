@@ -79,13 +79,21 @@ func main() {
 		}
 	}
 
-	olts, err := NewOLTManager(os.Getenv("AIRING_OLTS_JSON"))
+	writeEnabled := strings.EqualFold(strings.TrimSpace(os.Getenv("OLT_WRITE_ENABLED")), "true")
+	destructiveWriteEnabled := strings.EqualFold(strings.TrimSpace(os.Getenv("OLT_DESTRUCTIVE_WRITE_ENABLED")), "true")
+
+	olts, err := NewOLTManagerWithOptions(os.Getenv("AIRING_OLTS_JSON"), writeEnabled, destructiveWriteEnabled)
 	if err != nil {
 		logger.Error("invalid AIRING_OLTS_JSON config", "error", err)
 		os.Exit(1)
 	}
 	if olts.Count() > 0 {
-		logger.Info("olt manager initialized", "configured_olts", olts.Count(), "read_only", true)
+		logger.Info("olt manager initialized",
+			"configured_olts", olts.Count(),
+			"read_only", !writeEnabled,
+			"write_enabled", writeEnabled,
+			"destructive_write_enabled", destructiveWriteEnabled,
+		)
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -99,7 +107,6 @@ func main() {
 		})
 	}()
 
-	writeEnabled := strings.EqualFold(strings.TrimSpace(os.Getenv("OLT_WRITE_ENABLED")), "true")
 	srv := &http.Server{
 		Addr:              listenAddr,
 		Handler:           newMux(serverConfig{APIToken: os.Getenv("AIRING_API_TOKEN"), WebhookSecret: os.Getenv("ZABBIX_WEBHOOK_SECRET"), Bus: bus, OLTs: olts, Logger: logger, WriteEnabled: writeEnabled}),
