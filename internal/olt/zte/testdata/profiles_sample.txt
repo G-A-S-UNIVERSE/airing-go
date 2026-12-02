@@ -1,0 +1,29 @@
+Profile name: UP-10M
+  Type: 4 Maximum(kbps): 10240
+Profile name: UP-50M
+  Type: 4 Maximum(kbps): 51200
+
+Profile name: DOWN-20M
+  SIR(kbps): 20480 PIR(kbps): 20480
+Profile name: DOWN-100M
+  SIR(kbps): 102400 PIR(kbps): 102400
+
+Profile name: VLAN-INET-100
+Profile name: VLAN-PPPOE-200
+
+ONU Type    Description
+---------------------------------
+F609        ZTE F609
+F670L       ZTE F670L
+ALL         Generic ONT
+
+Rack Shelf Slot CfgType RealType Port HardVer SoftVer          Status
+---------------------------------------------------------------------------
+1    1     1    GTGH    GTGHG    16   120700  V2.1.0           INSERVICE
+1    1     3    SMXA    SMXA     3    130200  V2.1.0           INSERVICE
+1    1     4    PRWG    PRWG     0    100100  -                INSERVICE
+
+Rack Shelf Slot CfgType Temperature(C)
+--------------------------------------
+1    1     1    GTGH    44C
+1    1     3    SMXA    39

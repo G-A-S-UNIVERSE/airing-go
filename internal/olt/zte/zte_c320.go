@@ -68,22 +68,30 @@ func validateONUID(onuID string) error {
 	return nil
 }
 
-// Config holds ZTE C320 Telnet CLI connection parameters.
+// Config holds ZTE C320 Telnet CLI and optional SNMPv2c connection parameters.
 type Config struct {
-	Host     string
-	Port     int // default 23
-	Username string
-	Password string
-	Timeout  time.Duration // default 15s
+	Host            string
+	Port            int // default 23
+	Username        string
+	Password        string
+	Timeout         time.Duration // default 15s
+	SNMPCommunity   string
+	SNMPPort        int    // default 161
+	FirmwareProfile string // "c320_v21" (default) | "c320_v125"
 }
 
-// ZteC320Adapter reads ZTE C320 OLT telemetry over Telnet CLI in strict read-only mode.
+// ZteC320Adapter reads ZTE C320 OLT telemetry over Telnet CLI and SNMP in strict read-only mode.
 type ZteC320Adapter struct {
-	host    string
-	port    int
-	user    string
-	pass    string
-	timeout time.Duration
+	host            string
+	port            int
+	user            string
+	pass            string
+	timeout         time.Duration
+	snmpCommunity   string
+	snmpPort        int
+	firmwareProfile string
+	snmpWalker      snmpWalker
+	snmpSF          singleflightGroup
 }
 
 // New creates a ZteC320Adapter from Config.
@@ -96,12 +104,23 @@ func New(cfg Config) *ZteC320Adapter {
 	if port <= 0 {
 		port = 23
 	}
+	snmpPort := cfg.SNMPPort
+	if snmpPort <= 0 {
+		snmpPort = 161
+	}
+	fw := strings.TrimSpace(strings.ToLower(cfg.FirmwareProfile))
+	if fw == "" {
+		fw = FirmwareProfileV21
+	}
 	return &ZteC320Adapter{
-		host:    strings.TrimSpace(cfg.Host),
-		port:    port,
-		user:    cfg.Username,
-		pass:    cfg.Password,
-		timeout: timeout,
+		host:            strings.TrimSpace(cfg.Host),
+		port:            port,
+		user:            cfg.Username,
+		pass:            cfg.Password,
+		timeout:         timeout,
+		snmpCommunity:   strings.TrimSpace(cfg.SNMPCommunity),
+		snmpPort:        snmpPort,
+		firmwareProfile: fw,
 	}
 }
 

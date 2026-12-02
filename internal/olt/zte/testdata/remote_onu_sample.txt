@@ -1,0 +1,16 @@
+Equipment ID:     F670L
+Model:            F670L
+Hardware version: V9.0
+Software version: V9.0.11P1N2
+
+Host ID:          1
+Current IP:       192.0.2.88
+Current gateway:  192.0.2.1
+MAC address:      0011.2233.4455
+
+Interface   Admin   Oper   Speed
+eth_0/1     unlock  up     1000M
+eth_0/2     unlock  down   0M
+
+gpon-onu_1/1/1:1   -19.45(dbm)
+gpon-onu_1/1/1:2   -21.10(dbm)

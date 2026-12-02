@@ -18,14 +18,17 @@ const oltCacheTTL = 60 * time.Second
 
 // ConfiguredOLT describes a managed OLT loaded from AIRING_OLTS_JSON.
 type ConfiguredOLT struct {
-	Key        string `json:"key"`
-	Name       string `json:"name"`
-	Vendor     string `json:"vendor"`
-	Host       string `json:"host"`
-	Port       int    `json:"port"`
-	Username   string `json:"username"`
-	Password   string `json:"password"`
-	TimeoutSec int    `json:"timeout_sec"`
+	Key             string `json:"key"`
+	Name            string `json:"name"`
+	Vendor          string `json:"vendor"`
+	Host            string `json:"host"`
+	Port            int    `json:"port"`
+	Username        string `json:"username"`
+	Password        string `json:"password"`
+	TimeoutSec      int    `json:"timeout_sec"`
+	SNMPCommunity   string `json:"snmp_community,omitempty"`
+	SNMPPort        int    `json:"snmp_port,omitempty"`
+	FirmwareProfile string `json:"firmware_profile,omitempty"`
 }
 
 type cachedSummary struct {
@@ -38,23 +41,38 @@ type cachedONUs struct {
 	expiresAt time.Time
 }
 
+type cachedCardsUplinks struct {
+	cards     []olt.OLTCard
+	uplinks   []olt.UplinkPort
+	expiresAt time.Time
+}
+
+type cachedProfiles struct {
+	data      *olt.OLTProfiles
+	expiresAt time.Time
+}
+
 // OLTManager caches read-only telemetry from configured OLT instances.
 type OLTManager struct {
-	mu       sync.RWMutex
-	units    map[string]ConfiguredOLT
-	order    []string
-	adapters map[string]olt.BaseOLTAdapter
-	sumCache map[string]cachedSummary
-	onuCache map[string]cachedONUs
+	mu            sync.RWMutex
+	units         map[string]ConfiguredOLT
+	order         []string
+	adapters      map[string]olt.BaseOLTAdapter
+	sumCache      map[string]cachedSummary
+	onuCache      map[string]cachedONUs
+	cardsCache    map[string]cachedCardsUplinks
+	profilesCache map[string]cachedProfiles
 }
 
 // NewOLTManager parses AIRING_OLTS_JSON; empty string yields an empty manager.
 func NewOLTManager(rawJSON string) (*OLTManager, error) {
 	mgr := &OLTManager{
-		units:    make(map[string]ConfiguredOLT),
-		adapters: make(map[string]olt.BaseOLTAdapter),
-		sumCache: make(map[string]cachedSummary),
-		onuCache: make(map[string]cachedONUs),
+		units:         make(map[string]ConfiguredOLT),
+		adapters:      make(map[string]olt.BaseOLTAdapter),
+		sumCache:      make(map[string]cachedSummary),
+		onuCache:      make(map[string]cachedONUs),
+		cardsCache:    make(map[string]cachedCardsUplinks),
+		profilesCache: make(map[string]cachedProfiles),
 	}
 	trimmed := strings.TrimSpace(rawJSON)
 	if trimmed == "" {
@@ -98,15 +116,35 @@ func buildAdapterForConfig(cfg ConfiguredOLT) (olt.BaseOLTAdapter, error) {
 	switch cfg.Vendor {
 	case "zte_c320":
 		return zte.New(zte.Config{
-			Host:     cfg.Host,
-			Port:     cfg.Port,
-			Username: cfg.Username,
-			Password: cfg.Password,
-			Timeout:  time.Duration(cfg.TimeoutSec) * time.Second,
+			Host:            cfg.Host,
+			Port:            cfg.Port,
+			Username:        cfg.Username,
+			Password:        cfg.Password,
+			Timeout:         time.Duration(cfg.TimeoutSec) * time.Second,
+			SNMPCommunity:   cfg.SNMPCommunity,
+			SNMPPort:        cfg.SNMPPort,
+			FirmwareProfile: cfg.FirmwareProfile,
 		}), nil
 	default:
 		return olt.New(cfg.Vendor)
 	}
+}
+
+// HostMap returns host IP -> olt_key mappings for SNMP trap correlation.
+func (m *OLTManager) HostMap() map[string]string {
+	out := make(map[string]string)
+	if m == nil {
+		return out
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, k := range m.order {
+		u := m.units[k]
+		if h := strings.TrimSpace(u.Host); h != "" {
+			out[h] = u.Key
+		}
+	}
+	return out
 }
 
 func (m *OLTManager) Count() int {
@@ -347,4 +385,138 @@ func (m *OLTManager) RebootONU(ctx context.Context, key, onuID string) (int, err
 		return http.StatusBadGateway, err
 	}
 	return http.StatusOK, nil
+}
+
+func (m *OLTManager) getCardsAndUplinks(ctx context.Context, key string, forceRefresh bool) ([]olt.OLTCard, []olt.UplinkPort, int, error) {
+	_, ad, ok := m.getAdapter(key)
+	if !ok {
+		return nil, nil, http.StatusNotFound, fmt.Errorf("olt %q not configured", key)
+	}
+	if !forceRefresh {
+		m.mu.RLock()
+		c, hit := m.cardsCache[key]
+		m.mu.RUnlock()
+		if hit && time.Now().Before(c.expiresAt) {
+			return c.cards, c.uplinks, http.StatusOK, nil
+		}
+	}
+	sp, ok := ad.(olt.SNMPTelemetryProvider)
+	if !ok {
+		return nil, nil, http.StatusNotImplemented, fmt.Errorf("olt %q does not support card/uplink telemetry", key)
+	}
+	cards, uplinks, err := sp.GetCardsAndUplinks(ctx)
+	if err != nil {
+		return nil, nil, http.StatusBadGateway, err
+	}
+	m.mu.Lock()
+	if m.cardsCache == nil {
+		m.cardsCache = make(map[string]cachedCardsUplinks)
+	}
+	m.cardsCache[key] = cachedCardsUplinks{cards: cards, uplinks: uplinks, expiresAt: time.Now().Add(oltCacheTTL)}
+	m.mu.Unlock()
+	return cards, uplinks, http.StatusOK, nil
+}
+
+func (m *OLTManager) GetCards(ctx context.Context, key string, forceRefresh bool) ([]olt.OLTCard, int, error) {
+	cards, _, status, err := m.getCardsAndUplinks(ctx, key, forceRefresh)
+	return cards, status, err
+}
+
+func (m *OLTManager) GetUplinks(ctx context.Context, key string, forceRefresh bool) ([]olt.UplinkPort, int, error) {
+	_, uplinks, status, err := m.getCardsAndUplinks(ctx, key, forceRefresh)
+	return uplinks, status, err
+}
+
+func (m *OLTManager) GetProfiles(ctx context.Context, key string, forceRefresh bool) (*olt.OLTProfiles, int, error) {
+	_, ad, ok := m.getAdapter(key)
+	if !ok {
+		return nil, http.StatusNotFound, fmt.Errorf("olt %q not configured", key)
+	}
+	if !forceRefresh {
+		m.mu.RLock()
+		c, hit := m.profilesCache[key]
+		m.mu.RUnlock()
+		if hit && time.Now().Before(c.expiresAt) && c.data != nil {
+			return c.data, http.StatusOK, nil
+		}
+	}
+	pp, ok := ad.(olt.ProfileDiscoveryProvider)
+	if !ok {
+		return nil, http.StatusNotImplemented, fmt.Errorf("olt %q does not support profile discovery", key)
+	}
+	profs, err := pp.ListProfiles(ctx)
+	if err != nil {
+		return nil, http.StatusBadGateway, err
+	}
+	m.mu.Lock()
+	if m.profilesCache == nil {
+		m.profilesCache = make(map[string]cachedProfiles)
+	}
+	m.profilesCache[key] = cachedProfiles{data: profs, expiresAt: time.Now().Add(oltCacheTTL)}
+	m.mu.Unlock()
+	return profs, http.StatusOK, nil
+}
+
+func (m *OLTManager) ListPONONUs(ctx context.Context, key string, slot, pon int) ([]olt.ONUStatus, int, error) {
+	_, ad, ok := m.getAdapter(key)
+	if !ok {
+		return nil, http.StatusNotFound, fmt.Errorf("olt %q not configured", key)
+	}
+	sp, ok := ad.(olt.SNMPTelemetryProvider)
+	if !ok {
+		return nil, http.StatusNotImplemented, fmt.Errorf("olt %q does not support per-PON SNMP polling", key)
+	}
+	onus, err := sp.ListPONONUsSNMP(ctx, slot, pon)
+	if err != nil {
+		return nil, http.StatusBadGateway, err
+	}
+	return onus, http.StatusOK, nil
+}
+
+func (m *OLTManager) FindEmptyONUIDs(ctx context.Context, key string, slot, pon int) ([]int, int, error) {
+	_, ad, ok := m.getAdapter(key)
+	if !ok {
+		return nil, http.StatusNotFound, fmt.Errorf("olt %q not configured", key)
+	}
+	sp, ok := ad.(olt.SNMPTelemetryProvider)
+	if !ok {
+		return nil, http.StatusNotImplemented, fmt.Errorf("olt %q does not support empty ONU ID discovery", key)
+	}
+	ids, err := sp.FindEmptyONUIDs(ctx, slot, pon)
+	if err != nil {
+		return nil, http.StatusBadGateway, err
+	}
+	return ids, http.StatusOK, nil
+}
+
+func (m *OLTManager) GetRemoteONU(ctx context.Context, key, onuID string) (*olt.RemoteONUInfo, int, error) {
+	_, ad, ok := m.getAdapter(key)
+	if !ok {
+		return nil, http.StatusNotFound, fmt.Errorf("olt %q not configured", key)
+	}
+	rp, ok := ad.(olt.RemoteONUDiagProvider)
+	if !ok {
+		return nil, http.StatusNotImplemented, fmt.Errorf("olt %q does not support remote-onu diagnostics", key)
+	}
+	info, err := rp.GetRemoteONUInfo(ctx, onuID)
+	if err != nil {
+		return nil, http.StatusBadGateway, err
+	}
+	return info, http.StatusOK, nil
+}
+
+func (m *OLTManager) PreviewProvision(ctx context.Context, key string, req olt.ProvisionRequest) (*olt.ProvisionPreview, int, error) {
+	_, ad, ok := m.getAdapter(key)
+	if !ok {
+		return nil, http.StatusNotFound, fmt.Errorf("olt %q not configured", key)
+	}
+	pp, ok := ad.(olt.ProvisionPreviewProvider)
+	if !ok {
+		return nil, http.StatusNotImplemented, fmt.Errorf("olt %q does not support provision preview", key)
+	}
+	prev, err := pp.PreviewProvision(ctx, req)
+	if err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+	return prev, http.StatusOK, nil
 }

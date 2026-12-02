@@ -26,6 +26,7 @@ type serverConfig struct {
 	Bus           *eventbus.Bus
 	OLTs          *OLTManager
 	Logger        *slog.Logger
+	WriteEnabled  bool
 }
 
 type oltSummary struct {
@@ -198,6 +199,146 @@ func newMux(cfg serverConfig) http.Handler {
 		}
 		writeJSON(w, http.StatusOK, snap)
 	}))
+
+	// Phase 2A extended read-only SmartOLT-parity routes
+	mux.HandleFunc("GET /olts/{key}/cards", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		force := r.URL.Query().Get("refresh") == "1"
+		cards, status, err := cfg.OLTs.GetCards(r.Context(), key, force)
+		if err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"key":       key,
+			"read_only": true,
+			"count":     len(cards),
+			"cards":     cards,
+		})
+	}))
+
+	mux.HandleFunc("GET /olts/{key}/uplinks", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		force := r.URL.Query().Get("refresh") == "1"
+		uplinks, status, err := cfg.OLTs.GetUplinks(r.Context(), key, force)
+		if err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"key":       key,
+			"read_only": true,
+			"count":     len(uplinks),
+			"uplinks":   uplinks,
+		})
+	}))
+
+	mux.HandleFunc("GET /olts/{key}/profiles", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		force := r.URL.Query().Get("refresh") == "1"
+		profs, status, err := cfg.OLTs.GetProfiles(r.Context(), key, force)
+		if err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"key":       key,
+			"read_only": true,
+			"profiles":  profs,
+		})
+	}))
+
+	mux.HandleFunc("GET /olts/{key}/pon/{slot}/{pon}/onus", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		slot, err1 := strconv.Atoi(r.PathValue("slot"))
+		pon, err2 := strconv.Atoi(r.PathValue("pon"))
+		if err1 != nil || err2 != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid slot or pon integer"})
+			return
+		}
+		onus, status, err := cfg.OLTs.ListPONONUs(r.Context(), key, slot, pon)
+		if err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"key":       key,
+			"slot":      slot,
+			"pon":       pon,
+			"read_only": true,
+			"count":     len(onus),
+			"onus":      onus,
+		})
+	}))
+
+	mux.HandleFunc("GET /olts/{key}/pon/{slot}/{pon}/empty-ids", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		slot, err1 := strconv.Atoi(r.PathValue("slot"))
+		pon, err2 := strconv.Atoi(r.PathValue("pon"))
+		if err1 != nil || err2 != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid slot or pon integer"})
+			return
+		}
+		ids, status, err := cfg.OLTs.FindEmptyONUIDs(r.Context(), key, slot, pon)
+		if err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"key":       key,
+			"slot":      slot,
+			"pon":       pon,
+			"read_only": true,
+			"count":     len(ids),
+			"empty_ids": ids,
+		})
+	}))
+
+	mux.HandleFunc("GET /olts/{key}/remote-onu", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		onuID := strings.TrimSpace(r.URL.Query().Get("onu_id"))
+		if onuID == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing required query parameter: onu_id"})
+			return
+		}
+		info, status, err := cfg.OLTs.GetRemoteONU(r.Context(), key, onuID)
+		if err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, info)
+	}))
+
+	// Read-only CLI simulator (Dry-Run Preview; never opens a write session to OLT).
+	mux.HandleFunc("POST /olts/{key}/provision/preview", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		var req olt.ProvisionRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+			return
+		}
+		prev, status, err := cfg.OLTs.PreviewProvision(r.Context(), key, req)
+		if err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, prev)
+	}))
+
+	// Phase 2B write guards: blocked (403 Forbidden) whenever OLT_WRITE_ENABLED != true.
+	blockWriteIfDisabled := func(w http.ResponseWriter, _ *http.Request) {
+		if !cfg.WriteEnabled {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error":         "write_disabled",
+				"write_enabled": false,
+				"read_only":     true,
+			})
+			return
+		}
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "phase 2B write execution not yet enabled"})
+	}
+	mux.HandleFunc("POST /olts/{key}/provision/apply", requireBearer(cfg.APIToken, blockWriteIfDisabled))
+	mux.HandleFunc("DELETE /olts/{key}/onu", requireBearer(cfg.APIToken, blockWriteIfDisabled))
 
 	mux.HandleFunc("POST /olts/{key}/reboot/{onuID}", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("key")

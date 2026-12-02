@@ -16,7 +16,7 @@ import (
 	"github.com/G-A-S-UNIVERSE/airing-go/internal/eventbus"
 	"github.com/G-A-S-UNIVERSE/airing-go/internal/librenms"
 	_ "github.com/G-A-S-UNIVERSE/airing-go/internal/olt/generic"
-	_ "github.com/G-A-S-UNIVERSE/airing-go/internal/olt/zte"
+	"github.com/G-A-S-UNIVERSE/airing-go/internal/olt/zte"
 	"github.com/G-A-S-UNIVERSE/airing-go/internal/rules"
 	"github.com/G-A-S-UNIVERSE/airing-go/pkg/aitriage"
 	"github.com/G-A-S-UNIVERSE/airing-go/pkg/notify"
@@ -99,10 +99,31 @@ func main() {
 		})
 	}()
 
+	writeEnabled := strings.EqualFold(strings.TrimSpace(os.Getenv("OLT_WRITE_ENABLED")), "true")
 	srv := &http.Server{
 		Addr:              listenAddr,
-		Handler:           newMux(serverConfig{APIToken: os.Getenv("AIRING_API_TOKEN"), WebhookSecret: os.Getenv("ZABBIX_WEBHOOK_SECRET"), Bus: bus, OLTs: olts, Logger: logger}),
+		Handler:           newMux(serverConfig{APIToken: os.Getenv("AIRING_API_TOKEN"), WebhookSecret: os.Getenv("ZABBIX_WEBHOOK_SECRET"), Bus: bus, OLTs: olts, Logger: logger, WriteEnabled: writeEnabled}),
 		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	if trapAddr := strings.TrimSpace(os.Getenv("AIRING_SNMP_TRAP_ADDR")); trapAddr != "" {
+		whToken := strings.TrimSpace(os.Getenv("AIRING_TRAP_WEBHOOK_TOKEN"))
+		if whToken == "" {
+			whToken = os.Getenv("AIRING_API_TOKEN")
+		}
+		tl := zte.NewTrapListener(zte.TrapListenerConfig{
+			ListenAddr:   trapAddr,
+			Community:    strings.TrimSpace(os.Getenv("AIRING_SNMP_TRAP_COMMUNITY")),
+			WebhookURL:   strings.TrimSpace(os.Getenv("AIRING_TRAP_WEBHOOK_URL")),
+			WebhookToken: whToken,
+			HostToOLTKey: olts.HostMap(),
+			Logger:       logger,
+		})
+		go func() {
+			if err := tl.Start(ctx); err != nil {
+				logger.Error("snmp trap listener error", "addr", trapAddr, "error", err)
+			}
+		}()
 	}
 
 	go func() {

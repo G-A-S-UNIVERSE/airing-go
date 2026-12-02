@@ -19,14 +19,14 @@ import (
 
 type mockOLT struct{}
 
-func (m *mockOLT) VendorKey() string                                          { return "mock_olt" }
-func (m *mockOLT) Connect(_ context.Context) error                            { return nil }
-func (m *mockOLT) Disconnect(_ context.Context) error                         { return nil }
-func (m *mockOLT) ListONUs(_ context.Context) ([]olt.ONUStatus, error)        { return nil, nil }
+func (m *mockOLT) VendorKey() string                                   { return "mock_olt" }
+func (m *mockOLT) Connect(_ context.Context) error                     { return nil }
+func (m *mockOLT) Disconnect(_ context.Context) error                  { return nil }
+func (m *mockOLT) ListONUs(_ context.Context) ([]olt.ONUStatus, error) { return nil, nil }
 func (m *mockOLT) GetONU(_ context.Context, onuID string) (*olt.ONUStatus, error) {
 	return &olt.ONUStatus{ONUID: onuID, Status: "online", RxPower: -18.5}, nil
 }
-func (m *mockOLT) RebootONU(_ context.Context, _ string) error                { return nil }
+func (m *mockOLT) RebootONU(_ context.Context, _ string) error { return nil }
 
 func TestServer_HealthAndOLTs(t *testing.T) {
 	olt.Register("mock_olt", func() olt.BaseOLTAdapter { return &mockOLT{} })
@@ -149,5 +149,34 @@ func TestServer_HealthAndOLTs(t *testing.T) {
 	h2.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"onu_id":"1/2/6:52"`) {
 		t.Fatalf("expected 200 on legacy /onus/%%2F route, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 9. Phase 2B write endpoints MUST return 403 Forbidden when WriteEnabled=false
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/olts/mock_olt/provision/apply"},
+		{http.MethodDelete, "/olts/mock_olt/onu?onu_id=1/2/6:52"},
+	} {
+		req = httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("Authorization", "Bearer api-secret")
+		rec = httptest.NewRecorder()
+		h2.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s %s expected 403 Forbidden, got %d: %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 10. Read-only /provision/preview on zte_c320 returns 200 CLI preview without OLT write
+	mgr.units["zte-lab"] = ConfiguredOLT{Key: "zte-lab", Vendor: "zte_c320"}
+	mgr.adapters["zte-lab"] = zte.New(zte.Config{})
+	prevBody := `{"action":"authorize_bridge","onu_id":"1/2/6:52","sn":"RTEGC000001A","name":"TEST_PREVIEW","vlan":100}`
+	req = httptest.NewRequest(http.MethodPost, "/olts/zte-lab/provision/preview", strings.NewReader(prevBody))
+	req.Header.Set("Authorization", "Bearer api-secret")
+	rec = httptest.NewRecorder()
+	h2.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "vlan port veip_1 mode hybrid") {
+		t.Fatalf("expected 200 CLI preview, got %d: %s", rec.Code, rec.Body.String())
 	}
 }

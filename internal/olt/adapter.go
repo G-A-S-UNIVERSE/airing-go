@@ -4,11 +4,19 @@ import "context"
 
 // ONUStatus represents the operational state of an ONU/ONT device.
 type ONUStatus struct {
-	ONUID        string  `json:"onu_id"`
-	SerialNumber string  `json:"serial_number"`
-	Status       string  `json:"status"` // "online" | "offline" | "unknown"
-	RxPower      float64 `json:"rx_power_dbm"`
-	TxPower      float64 `json:"tx_power_dbm"`
+	ONUID         string  `json:"onu_id"`
+	SerialNumber  string  `json:"serial_number"`
+	Status        string  `json:"status"` // "online" | "offline" | "los" | "dying_gasp" | "unknown"
+	RxPower       float64 `json:"rx_power_dbm"`
+	TxPower       float64 `json:"tx_power_dbm"`
+	Name          string  `json:"name,omitempty"`
+	Description   string  `json:"description,omitempty"`
+	ONUType       string  `json:"onu_type,omitempty"`
+	DistanceM     int     `json:"distance_m,omitempty"`
+	LastOnline    string  `json:"last_online,omitempty"`
+	LastOffline   string  `json:"last_offline,omitempty"`
+	OfflineReason string  `json:"offline_reason,omitempty"`
+	IPAddress     string  `json:"ip_address,omitempty"`
 }
 
 // OLTDevice describes a managed OLT unit.
@@ -121,6 +129,122 @@ type ONUDetailProvider interface {
 // ConfigSnapshotProvider is optionally implemented by adapters supporting read-only config snapshots.
 type ConfigSnapshotProvider interface {
 	GetConfigSnapshot(ctx context.Context) (*ConfigSnapshot, error)
+}
+
+// OLTCard describes a physical chassis slot/card detected via ENTITY-MIB or CLI `show card`.
+type OLTCard struct {
+	Rack        int    `json:"rack"`
+	Shelf       int    `json:"shelf"`
+	Slot        int    `json:"slot"`
+	CfgType     string `json:"cfg_type"`
+	RealType    string `json:"real_type,omitempty"`
+	Ports       int    `json:"ports"`
+	SoftVer     string `json:"soft_ver,omitempty"`
+	Status      string `json:"status"`
+	Role        string `json:"role,omitempty"` // gpon | control | uplink
+	TempCelsius int    `json:"temp_celsius,omitempty"`
+}
+
+// UplinkPort describes an uplink interface (e.g. gei_1/4/x or xgei_1/4/x) from IF-MIB.
+type UplinkPort struct {
+	IfIndex     int    `json:"if_index"`
+	Name        string `json:"name"`
+	AdminStatus string `json:"admin_status"`
+	OperStatus  string `json:"oper_status"`
+	SpeedMbps   int    `json:"speed_mbps"`
+	InOctets    uint64 `json:"in_octets,omitempty"`
+	OutOctets   uint64 `json:"out_octets,omitempty"`
+}
+
+// OLTProfiles holds configured GPON profiles discovered read-only from an OLT.
+type OLTProfiles struct {
+	Tconts   []string `json:"tconts"`
+	Traffics []string `json:"traffics"`
+	VLANs    []string `json:"vlans"`
+	ONUTypes []string `json:"onu_types"`
+}
+
+// RemoteONUInfo holds OMCI remote diagnostics from `show gpon remote-onu ...`.
+type RemoteONUInfo struct {
+	ONUID       string `json:"onu_id"`
+	Model       string `json:"model,omitempty"`
+	HardwareVer string `json:"hardware_ver,omitempty"`
+	SoftwareVer string `json:"software_ver,omitempty"`
+	WANIP       string `json:"wan_ip,omitempty"`
+	WANGateway  string `json:"wan_gateway,omitempty"`
+	WANMAC      string `json:"wan_mac,omitempty"`
+	EthPortsRaw string `json:"eth_ports_raw,omitempty"`
+	WifiRaw     string `json:"wifi_raw,omitempty"`
+}
+
+// ProvisionRequest carries validated inputs for dry-run CLI rendering (and gated Phase 2B).
+type ProvisionRequest struct {
+	Action      string `json:"action"` // authorize_bridge | authorize_pppoe | authorize_trunk | replace_sn | update_service | port_state | reboot | unprovision
+	ONUID       string `json:"onu_id"`
+	SN          string `json:"sn,omitempty"`
+	ONUType     string `json:"onu_type,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+	VLAN        int    `json:"vlan,omitempty"`
+	VLAN2       int    `json:"vlan_2,omitempty"`
+	VLANList    string `json:"vlan_list,omitempty"`
+	UpProfile   string `json:"up_profile,omitempty"`
+	DownProfile string `json:"down_profile,omitempty"`
+	EthPort     int    `json:"eth_port,omitempty"`
+	PortState   string `json:"port_state,omitempty"` // lock | unlock
+	PPPoEUser   string `json:"pppoe_user,omitempty"`
+	PPPoEPass   string `json:"pppoe_pass,omitempty"`
+	VLANProfile string `json:"vlan_profile,omitempty"`
+	ACSEnable   bool   `json:"acs_enable,omitempty"`
+	ONTBrand    string `json:"ont_brand,omitempty"` // zte | huawei | fiberhome
+	SaveFlash   bool   `json:"save_flash,omitempty"`
+}
+
+// ProvisionPreview represents a read-only CLI command dry-run without touching the OLT.
+type ProvisionPreview struct {
+	PreviewID    string   `json:"preview_id"`
+	ConfirmToken string   `json:"confirm_token"`
+	Commands     []string `json:"commands"`
+	ExpiresAt    string   `json:"expires_at"`
+}
+
+// TrapEvent represents a normalized SNMPv2c trap from an OLT (offline/online ONU alert).
+type TrapEvent struct {
+	OLTKey        string `json:"olt_key,omitempty"`
+	SourceIP      string `json:"source_ip,omitempty"`
+	ONUID         string `json:"onu_id,omitempty"`
+	ONUType       string `json:"onu_type,omitempty"`
+	Name          string `json:"name,omitempty"`
+	Description   string `json:"description,omitempty"`
+	SN            string `json:"sn,omitempty"`
+	EventType     string `json:"event_type"` // "onu_offline" | "onu_online" | "unknown"
+	Status        string `json:"status,omitempty"`
+	OfflineReason string `json:"offline_reason,omitempty"`
+	TrapOID       string `json:"trap_oid"`
+	RawJSON       string `json:"raw_json,omitempty"`
+	ReceivedAt    string `json:"received_at"`
+}
+
+// SNMPTelemetryProvider is optionally implemented by adapters supporting fast SNMP polling.
+type SNMPTelemetryProvider interface {
+	GetCardsAndUplinks(ctx context.Context) ([]OLTCard, []UplinkPort, error)
+	ListPONONUsSNMP(ctx context.Context, slot, pon int) ([]ONUStatus, error)
+	FindEmptyONUIDs(ctx context.Context, slot, pon int) ([]int, error)
+}
+
+// ProfileDiscoveryProvider is optionally implemented by adapters supporting read-only GPON profile listing.
+type ProfileDiscoveryProvider interface {
+	ListProfiles(ctx context.Context) (*OLTProfiles, error)
+}
+
+// RemoteONUDiagProvider is optionally implemented by adapters supporting `show gpon remote-onu ...`.
+type RemoteONUDiagProvider interface {
+	GetRemoteONUInfo(ctx context.Context, onuID string) (*RemoteONUInfo, error)
+}
+
+// ProvisionPreviewProvider generates read-only dry-run CLI previews without modifying OLT state.
+type ProvisionPreviewProvider interface {
+	PreviewProvision(ctx context.Context, req ProvisionRequest) (*ProvisionPreview, error)
 }
 
 // BaseOLTAdapter is the contract every vendor adapter must satisfy.
