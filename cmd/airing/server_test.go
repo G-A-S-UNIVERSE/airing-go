@@ -188,6 +188,12 @@ func TestServer_HealthAndOLTs(t *testing.T) {
 			UsedIPs: []olt.UsedMgmtIP{
 				{IP: "10.3.114.2", ONUID: "1/1/1:1", Mode: "flow_based", VLAN: 777},
 			},
+			VLANs: []olt.DiscoveredVLAN{
+				{VLANID: 777, Name: "MGMT", UplinkTagged: true, ONUCount: 1},
+			},
+			ONUMgmt: map[string]olt.ONUMgmtStatus{
+				"1/1/1:1": {ONUID: "1/1/1:1", Enabled: true, Mode: "flow_based", IPMode: "static", IP: "10.3.114.2", VLAN: 777},
+			},
 			ReadOnly: true,
 		},
 		expiresAt: time.Now().Add(time.Minute),
@@ -199,5 +205,22 @@ func TestServer_HealthAndOLTs(t *testing.T) {
 	h2.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"suggested_ip":"10.3.114.3"`) {
 		t.Fatalf("expected suggested_ip=10.3.114.3, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 13. GET /olts/{key}/vlans/scan and GET /olts/{key}/onu/mgmt-status read from cached scan
+	req = httptest.NewRequest(http.MethodGet, "/olts/zte-lab/vlans/scan", nil)
+	req.Header.Set("Authorization", "Bearer api-secret")
+	rec = httptest.NewRecorder()
+	h2.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"vlan_id":777`) {
+		t.Fatalf("expected 200 vlans scan with 777, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/olts/zte-lab/onu/mgmt-status?onu_id=1%2F1%2F1%3A1", nil)
+	req.Header.Set("Authorization", "Bearer api-secret")
+	rec = httptest.NewRecorder()
+	h2.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"found":true`) || !strings.Contains(rec.Body.String(), `"10.3.114.2"`) {
+		t.Fatalf("expected 200 onu mgmt-status, got %d: %s", rec.Code, rec.Body.String())
 	}
 }

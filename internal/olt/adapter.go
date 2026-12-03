@@ -187,14 +187,44 @@ type UsedMgmtIP struct {
 	VLAN  int    `json:"vlan,omitempty"`
 }
 
-// MgmtIPScanResult holds full untruncated management IP inventory from an OLT.
+// DiscoveredVLAN records a VLAN observed in OLT config, its uplink tag state, and ONU count.
+type DiscoveredVLAN struct {
+	VLANID       int      `json:"vlan_id"`
+	Name         string   `json:"name,omitempty"`
+	UplinkTagged bool     `json:"uplink_tagged"`
+	UplinkPorts  []string `json:"uplink_ports,omitempty"`
+	ONUCount     int      `json:"onu_count"`
+}
+
+// ONUMgmtStatus summarizes existing OOB management and TR-069 settings parsed for an ONU.
+type ONUMgmtStatus struct {
+	ONUID           string `json:"onu_id"`
+	Enabled         bool   `json:"enabled"`
+	Mode            string `json:"mode,omitempty"`              // service_based | flow_based
+	IPMode          string `json:"ip_mode,omitempty"`           // static | dhcp | inactive
+	ServicePortOnly bool   `json:"service_port_only,omitempty"` // true when gemport 2/flow 2 exists without wan-ip/ip-host
+	VLAN            int    `json:"vlan,omitempty"`
+	IP              string `json:"ip,omitempty"`
+	Mask            string `json:"mask,omitempty"`
+	Gateway         string `json:"gateway,omitempty"`
+	IPProfile       string `json:"ip_profile,omitempty"`
+	VLANProfile     string `json:"vlan_profile,omitempty"`
+	RemoteAccess    bool   `json:"remote_access,omitempty"`
+	TR069Enabled    bool   `json:"tr069_enabled,omitempty"`
+	TR069VLAN       int    `json:"tr069_vlan,omitempty"`
+	TR069URL        string `json:"tr069_url,omitempty"`
+}
+
+// MgmtIPScanResult holds full untruncated management IP, VLAN, and ONU mgmt inventory from an OLT.
 type MgmtIPScanResult struct {
-	Key          string                  `json:"key"`
-	UsedIPs      []UsedMgmtIP            `json:"used_ips"`
-	IPProfiles   []DiscoveredIPProfile   `json:"ip_profiles"`
-	VLANProfiles []DiscoveredVLANProfile `json:"vlan_profiles"`
-	ScannedBytes int                     `json:"scanned_bytes"`
-	ReadOnly     bool                    `json:"read_only"`
+	Key          string                   `json:"key"`
+	UsedIPs      []UsedMgmtIP             `json:"used_ips"`
+	IPProfiles   []DiscoveredIPProfile    `json:"ip_profiles"`
+	VLANProfiles []DiscoveredVLANProfile  `json:"vlan_profiles"`
+	VLANs        []DiscoveredVLAN         `json:"vlans,omitempty"`
+	ONUMgmt      map[string]ONUMgmtStatus `json:"onu_mgmt,omitempty"`
+	ScannedBytes int                      `json:"scanned_bytes"`
+	ReadOnly     bool                     `json:"read_only"`
 }
 
 // MgmtIPSuggestion holds free IP auto-suggestion results within a target subnet.
@@ -231,7 +261,7 @@ type RemoteONUInfo struct {
 
 // ProvisionRequest carries validated inputs for dry-run CLI rendering (and gated Phase 2B).
 type ProvisionRequest struct {
-	Action      string `json:"action"` // authorize_bridge | authorize_pppoe | authorize_trunk | replace_sn | update_service | port_state | onu_admin | reboot | save_flash | unprovision | factory_reset
+	Action      string `json:"action"` // authorize_bridge | authorize_pppoe | authorize_trunk | replace_sn | update_service | update_mgmt_ip | port_state | onu_admin | reboot | save_flash | unprovision | factory_reset
 	ONUID       string `json:"onu_id"`
 	SN          string `json:"sn,omitempty"`
 	ConfirmSN   string `json:"confirm_sn,omitempty"`
@@ -272,10 +302,13 @@ type ProvisionRequest struct {
 	MgmtDNS1         string `json:"mgmt_dns1,omitempty"`
 	MgmtDNS2         string `json:"mgmt_dns2,omitempty"`
 	MgmtIPProfile    string `json:"mgmt_ip_profile,omitempty"`
-	MgmtVLANProfile  string `json:"mgmt_vlan_profile,omitempty"`
-	MgmtPri          *int   `json:"mgmt_pri,omitempty"`
-	MgmtRemoteAccess *bool  `json:"mgmt_remote_access,omitempty"`
-	SaveFlash        bool   `json:"save_flash,omitempty"`
+	MgmtVLANProfile     string `json:"mgmt_vlan_profile,omitempty"`
+	MgmtPri             *int   `json:"mgmt_pri,omitempty"`
+	MgmtRemoteAccess    *bool  `json:"mgmt_remote_access,omitempty"`
+	MgmtServicePortOnly bool   `json:"mgmt_service_port_only,omitempty"`
+	MgmtReplaceExisting bool   `json:"mgmt_replace_existing,omitempty"`
+	ClearACS            bool   `json:"clear_acs,omitempty"`
+	SaveFlash           bool   `json:"save_flash,omitempty"`
 }
 
 // ProvisionPreview represents a read-only CLI command dry-run without touching the OLT.

@@ -224,6 +224,7 @@ func (m *OLTManager) Capabilities(key string) (map[string]any, int, error) {
 			"authorize_trunk",
 			"replace_sn",
 			"update_service",
+			"update_mgmt_ip",
 			"port_state",
 			"onu_admin",
 			"reboot",
@@ -558,41 +559,57 @@ func (m *OLTManager) GetRemoteONU(ctx context.Context, key, onuID string) (*olt.
 	return info, http.StatusOK, nil
 }
 
-// SuggestMgmtIPs scans full running-config (cached 60s unless forceRefresh) and suggests free management IPs.
-func (m *OLTManager) SuggestMgmtIPs(ctx context.Context, key, cidr, gateway, startIP, endIP string, forceRefresh bool) (*olt.MgmtIPSuggestion, int, error) {
+func (m *OLTManager) getMgmtScanCached(ctx context.Context, key string, forceRefresh bool) (ConfiguredOLT, *olt.MgmtIPScanResult, int, error) {
 	cfg, ad, ok := m.getAdapter(key)
 	if !ok {
-		return nil, http.StatusNotFound, fmt.Errorf("olt %q not configured", key)
+		return ConfiguredOLT{}, nil, http.StatusNotFound, fmt.Errorf("olt %q not configured", key)
 	}
-	var scan *olt.MgmtIPScanResult
 	if !forceRefresh {
 		m.mu.RLock()
 		c, hit := m.mgmtScanCache[key]
 		m.mu.RUnlock()
 		if hit && time.Now().Before(c.expiresAt) && c.data != nil {
-			scan = c.data
+			return cfg, c.data, http.StatusOK, nil
 		}
 	}
+	mp, ok := ad.(olt.MgmtIPInventoryProvider)
+	if !ok {
+		return ConfiguredOLT{}, nil, http.StatusNotImplemented, fmt.Errorf("olt %q does not support management IP inventory scanning", key)
+	}
+	scan, err := mp.ScanMgmtIPs(ctx)
+	if err != nil {
+		return ConfiguredOLT{}, nil, http.StatusBadGateway, err
+	}
+	if scan != nil {
+		scan.Key = cfg.Key
+		scan.ReadOnly = true
+		m.mu.Lock()
+		if m.mgmtScanCache == nil {
+			m.mgmtScanCache = make(map[string]cachedMgmtScan)
+		}
+		m.mgmtScanCache[key] = cachedMgmtScan{data: scan, expiresAt: time.Now().Add(oltCacheTTL)}
+		m.mu.Unlock()
+	}
+	return cfg, scan, http.StatusOK, nil
+}
+
+// ScanVLANsAndMgmt returns cached or freshly scanned VLANs, uplink tag states, ONU counts, and per-ONU Mgmt status.
+func (m *OLTManager) ScanVLANsAndMgmt(ctx context.Context, key string, forceRefresh bool) (*olt.MgmtIPScanResult, int, error) {
+	cfg, scan, status, err := m.getMgmtScanCached(ctx, key, forceRefresh)
+	if err != nil {
+		return nil, status, err
+	}
 	if scan == nil {
-		mp, ok := ad.(olt.MgmtIPInventoryProvider)
-		if !ok {
-			return nil, http.StatusNotImplemented, fmt.Errorf("olt %q does not support management IP inventory scanning", key)
-		}
-		var err error
-		scan, err = mp.ScanMgmtIPs(ctx)
-		if err != nil {
-			return nil, http.StatusBadGateway, err
-		}
-		if scan != nil {
-			scan.Key = cfg.Key
-			scan.ReadOnly = true
-			m.mu.Lock()
-			if m.mgmtScanCache == nil {
-				m.mgmtScanCache = make(map[string]cachedMgmtScan)
-			}
-			m.mgmtScanCache[key] = cachedMgmtScan{data: scan, expiresAt: time.Now().Add(oltCacheTTL)}
-			m.mu.Unlock()
-		}
+		scan = &olt.MgmtIPScanResult{Key: cfg.Key, ReadOnly: true}
+	}
+	return scan, http.StatusOK, nil
+}
+
+// SuggestMgmtIPs scans full running-config (cached 60s unless forceRefresh) and suggests free management IPs.
+func (m *OLTManager) SuggestMgmtIPs(ctx context.Context, key, cidr, gateway, startIP, endIP string, forceRefresh bool) (*olt.MgmtIPSuggestion, int, error) {
+	cfg, scan, status, err := m.getMgmtScanCached(ctx, key, forceRefresh)
+	if err != nil {
+		return nil, status, err
 	}
 	sug, err := zte.SuggestFreeMgmtIPs(scan, cidr, gateway, startIP, endIP, 64)
 	if err != nil {

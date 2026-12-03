@@ -30,6 +30,7 @@ func TestWriteGateRoutesBlockedWhenDisabledAndRequireConfirmTokenWhenEnabled(t *
 		{http.MethodPost, "/olts/zte-lab/provision/apply", `{}`},
 		{http.MethodPost, "/olts/zte-lab/onu/replace-sn", `{}`},
 		{http.MethodPatch, "/olts/zte-lab/onu/service", `{}`},
+		{http.MethodPatch, "/olts/zte-lab/onu/mgmt", `{}`},
 		{http.MethodPost, "/olts/zte-lab/onu/port-state", `{}`},
 		{http.MethodPost, "/olts/zte-lab/onu/admin-state", `{}`},
 		{http.MethodPost, "/olts/zte-lab/onu/reboot", `{}`},
@@ -72,6 +73,7 @@ func TestWriteGateRoutesBlockedWhenDisabledAndRequireConfirmTokenWhenEnabled(t *
 		body   string
 	}{
 		{http.MethodPost, "/olts/zte-lab/onu/reboot", `{"onu_id":"1/1/1:1"}`},
+		{http.MethodPatch, "/olts/zte-lab/onu/mgmt", `{"onu_id":"1/1/1:1"}`},
 		{http.MethodPost, "/olts/zte-lab/reboot/1%2F1%2F1%3A1", ``},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))

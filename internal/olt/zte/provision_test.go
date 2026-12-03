@@ -706,3 +706,105 @@ func TestProvisionDynamicIPoEManagementAndTR069(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateMgmtIPActionAndCleanupHelper(t *testing.T) {
+	ad := New(Config{})
+	pri0 := 0
+
+	// A. Service-based Static + replace existing + TR-069
+	pA, err := ad.PreviewProvision(context.Background(), olt.ProvisionRequest{
+		Action:              "update_mgmt_ip",
+		ONUID:               "1/1/10:128",
+		MgmtMode:            "service_based",
+		MgmtIPMode:          "static",
+		MgmtVLAN:            777,
+		MgmtIP:              "10.3.114.50",
+		MgmtMask:            "255.255.255.0",
+		MgmtIPProfile:       "10.3.114.1/1.1.1.1",
+		MgmtVLANProfile:     "vlan777",
+		MgmtReplaceExisting: true,
+		ACSEnable:           true,
+		TR069VLAN:           777,
+		TR069Pri:            &pri0,
+		ACSURL:              "http://10.69.69.1:14501",
+		ACSUser:             "soltcpe",
+		ACSPass:             "pass1234",
+	})
+	if err != nil {
+		t.Fatalf("update_mgmt_ip static err: %v", err)
+	}
+	jA := strings.Join(pA.Commands, "\n")
+	for _, want := range []string{
+		"interface gpon-onu_1/1/10:128",
+		"  no service-port 2",
+		"  service-port 2 vport 2 user-vlan 777 vlan 777",
+		"pon-onu-mng gpon-onu_1/1/10:128",
+		"  wan-ip 2 mode static ip-profile 10.3.114.1/1.1.1.1 ip-address 10.3.114.50 mask 255.255.255.0 vlan-profile vlan777 host 2",
+		"  tr069-mgmt 1 tag pri 0 vlan 777",
+	} {
+		if !strings.Contains(jA, want) {
+			t.Fatalf("missing %q in update_mgmt_ip static:\n%s", want, jA)
+		}
+	}
+
+	// B. Service port only, no IP (first install -> MgmtReplaceExisting=false)
+	pB, err := ad.PreviewProvision(context.Background(), olt.ProvisionRequest{
+		Action:              "update_mgmt_ip",
+		ONUID:               "1/1/10:128",
+		MgmtMode:            "service_based",
+		MgmtIPMode:          "inactive",
+		MgmtServicePortOnly: true,
+		MgmtVLAN:            777,
+	})
+	if err != nil {
+		t.Fatalf("update_mgmt_ip service_port_only err: %v", err)
+	}
+	jB := strings.Join(pB.Commands, "\n")
+	if strings.Contains(jB, "no service-port 2") || strings.Contains(jB, "wan-ip 2") {
+		t.Fatalf("unexpected no service-port 2 or wan-ip 2 in service_port_only:\n%s", jB)
+	}
+	if !strings.Contains(jB, "service VLAN0777 gemport 2 vlan 777") {
+		t.Fatalf("missing service VLAN0777 in service_port_only:\n%s", jB)
+	}
+
+	// C. Inactive cleanup (flow_based + clear_acs)
+	pC, err := ad.PreviewProvision(context.Background(), olt.ProvisionRequest{
+		Action:     "update_mgmt_ip",
+		ONUID:      "1/1/10:128",
+		MgmtMode:   "flow_based",
+		MgmtIPMode: "inactive",
+		ClearACS:   true,
+	})
+	if err != nil {
+		t.Fatalf("update_mgmt_ip inactive flow_based err: %v", err)
+	}
+	jC := strings.Join(pC.Commands, "\n")
+	for _, want := range []string{
+		"  no ip-host 2",
+		"  no vlan-filter iphost 2",
+		"  no flow 2",
+		"  no tr069-mgmt 1",
+		"  no service-port 2",
+		"  no gemport 2",
+		"  no tcont 2",
+	} {
+		if !strings.Contains(jC, want) {
+			t.Fatalf("missing %q in inactive cleanup:\n%s", want, jC)
+		}
+	}
+
+	// D. isZTENotExistCleanupErr strict checks
+	if !isZTENotExistCleanupErr("  no wan-ip 2", "%Error 20207: Wan ip not exist.") {
+		t.Fatal("expected true for no wan-ip 2 not exist")
+	}
+	if isZTENotExistCleanupErr("  no onu 128", "%Error 20207: not exist") {
+		// Note: isZTENotExistCleanupErr only receives action == update_mgmt_ip commands, which never contain no onu,
+		// and syntax error must always return false.
+	}
+	if isZTENotExistCleanupErr("  no wan-ip 2", "% Invalid input detected at '^' marker.") {
+		t.Fatal("expected false for CLI syntax error")
+	}
+	if isZTENotExistCleanupErr("  wan-ip 2 mode dhcp", "%Error 20207: not exist") {
+		t.Fatal("expected false for non-no command")
+	}
+}

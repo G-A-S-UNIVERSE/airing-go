@@ -326,6 +326,51 @@ func newMux(cfg serverConfig) http.Handler {
 		writeJSON(w, http.StatusOK, sug)
 	}))
 
+	mux.HandleFunc("GET /olts/{key}/vlans/scan", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		force := r.URL.Query().Get("refresh") == "1"
+		scan, status, err := cfg.OLTs.ScanVLANsAndMgmt(r.Context(), key, force)
+		if err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"key":            key,
+			"read_only":      true,
+			"scanned_bytes":  scan.ScannedBytes,
+			"vlans":          scan.VLANs,
+			"onu_mgmt_count": len(scan.ONUMgmt),
+			"used_ips_count": len(scan.UsedIPs),
+		})
+	}))
+
+	mux.HandleFunc("GET /olts/{key}/onu/mgmt-status", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		onuID := strings.TrimSpace(r.URL.Query().Get("onu_id"))
+		if onuID == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing required query parameter: onu_id"})
+			return
+		}
+		force := r.URL.Query().Get("refresh") == "1"
+		scan, status, err := cfg.OLTs.ScanVLANsAndMgmt(r.Context(), key, force)
+		if err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		st, found := scan.ONUMgmt[onuID]
+		if !found {
+			st = olt.ONUMgmtStatus{ONUID: onuID, Enabled: false, IPMode: "inactive"}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"key":          key,
+			"read_only":    true,
+			"found":        found,
+			"mgmt_status":  st,
+			"ip_profiles":  scan.IPProfiles,
+			"vlan_profiles": scan.VLANProfiles,
+		})
+	}))
+
 	// Read-only CLI simulator (Dry-Run Preview; never opens a write session to OLT).
 	mux.HandleFunc("POST /olts/{key}/provision/preview", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("key")
@@ -422,6 +467,7 @@ func newMux(cfg serverConfig) http.Handler {
 	mux.HandleFunc("POST /olts/{key}/provision/apply", handleGatedWrite(""))
 	mux.HandleFunc("POST /olts/{key}/onu/replace-sn", handleGatedWrite("replace_sn"))
 	mux.HandleFunc("PATCH /olts/{key}/onu/service", handleGatedWrite("update_service"))
+	mux.HandleFunc("PATCH /olts/{key}/onu/mgmt", handleGatedWrite("update_mgmt_ip"))
 	mux.HandleFunc("POST /olts/{key}/onu/port-state", handleGatedWrite("port_state"))
 	mux.HandleFunc("POST /olts/{key}/onu/admin-state", handleGatedWrite("onu_admin"))
 	mux.HandleFunc("POST /olts/{key}/onu/reboot", handleGatedWrite("reboot"))

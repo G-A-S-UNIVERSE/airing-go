@@ -116,3 +116,80 @@ onu profile ip 10.3.112.1/10.3.112.1 gateway 10.3.112.1 primary-dns 10.3.112.1
 		t.Fatalf("unexpected ParseIPProfiles: %v", got)
 	}
 }
+
+func TestParseRunningConfigVLANsUplinksAndONUMgmt(t *testing.T) {
+	raw := `
+vlan database
+ vlan 100,111,200-201
+!
+vlan 777
+ name MGMT_TR069
+!
+interface xgei_1/4/1
+ switchport mode trunk
+ switchport vlan 200-201,777 tag
+!
+interface gpon-onu_1/1/10:10
+ service-port 1 vport 1 user-vlan 200 vlan 200
+ service-port 2 vport 2 user-vlan 777 vlan 777
+!
+interface gpon-onu_1/1/10:11
+ service-port 1 vport 1 user-vlan 200 vlan 200
+!
+pon-onu-mng gpon-onu_1/1/10:10
+ service VLAN0777 gemport 2 vlan 777
+ wan-ip 2 mode static ip-profile 10.3.114.1/1.1.1.1 ip-address 10.3.114.242 mask 255.255.255.0 vlan-profile vlan777 host 2
+ tr069-mgmt 1 state unlock
+ tr069-mgmt 1 acs http://10.69.69.1:14501 validate basic username soltcpe password secret-never-leak
+ tr069-mgmt 1 tag pri 0 vlan 777
+ security-mgmt 1 state enable mode forward ingress-type lan protocol web https tr069
+!
+pon-onu-mng gpon-onu_1/1/10:11
+ flow 2 switch switch_0/1
+ flow mode 2 tag-filter vlan-filter untag-filter discard
+ flow 2 pri 2 vlan 775
+ gemport 2 flow 2
+!
+`
+	scan := ParseRunningConfigMgmtInventory(raw)
+	if len(scan.VLANs) != 6 {
+		t.Fatalf("expected 6 VLANs (100,111,200,201,775,777), got %+v", scan.VLANs)
+	}
+	byID := map[int]struct {
+		tagged bool
+		onus   int
+		name   string
+	}{}
+	for _, v := range scan.VLANs {
+		byID[v.VLANID] = struct {
+			tagged bool
+			onus   int
+			name   string
+		}{v.UplinkTagged, v.ONUCount, v.Name}
+	}
+	if byID[100].tagged || byID[100].onus != 0 {
+		t.Fatalf("expected VLAN 100 untagged with 0 ONUs, got %+v", byID[100])
+	}
+	if !byID[200].tagged || byID[200].onus != 2 {
+		t.Fatalf("expected VLAN 200 tagged with 2 ONUs, got %+v", byID[200])
+	}
+	if !byID[777].tagged || byID[777].onus != 1 || byID[777].name != "MGMT_TR069" {
+		t.Fatalf("unexpected VLAN 777 state: %+v", byID[777])
+	}
+
+	st10, ok10 := scan.ONUMgmt["1/1/10:10"]
+	if !ok10 || !st10.Enabled || st10.Mode != "service_based" || st10.IPMode != "static" || st10.ServicePortOnly {
+		t.Fatalf("unexpected ONUMgmt 1/1/10:10: %+v", st10)
+	}
+	if st10.IP != "10.3.114.242" || st10.VLAN != 777 || !st10.TR069Enabled || st10.TR069VLAN != 777 || !st10.RemoteAccess {
+		t.Fatalf("missing fields on 1/1/10:10: %+v", st10)
+	}
+	if strings.Contains(st10.TR069URL, "secret-never-leak") {
+		t.Fatalf("ACS password leaked in TR069URL: %q", st10.TR069URL)
+	}
+
+	st11, ok11 := scan.ONUMgmt["1/1/10:11"]
+	if !ok11 || !st11.ServicePortOnly || st11.Mode != "flow_based" || st11.IPMode != "inactive" || st11.VLAN != 775 {
+		t.Fatalf("expected service_port_only flow_based on 1/1/10:11, got %+v", st11)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -16,11 +17,26 @@ var (
 	reGlobalIPProfile   = regexp.MustCompile(`(?i)^\s*onu\s+profile\s+ip\s+(\S+)\s+gateway\s+(\d+\.\d+\.\d+\.\d+)(?:\s+primary-dns\s+(\d+\.\d+\.\d+\.\d+))?(?:\s+second(?:ary)?-dns\s+(\d+\.\d+\.\d+\.\d+))?`)
 	reGlobalVLANProfile = regexp.MustCompile(`(?i)^\s*onu\s+profile\s+vlan\s+(\S+)\b.*?\bcvlan\s+(\d+)`)
 	rePonMngHeader      = regexp.MustCompile(`^pon-onu-mng\s+gpon-onu_(\d+/\d+/\d+:\d+)\b`)
-	reWanIPStatic       = regexp.MustCompile(`(?i)\bwan-ip\s+\d+\s+mode\s+static\b.*?\bip-address\s+(\d+\.\d+\.\d+\.\d+)`)
-	reIPHostAddr        = regexp.MustCompile(`(?i)\bip-host\s+(\d+)\s+ip\s+(\d+\.\d+\.\d+\.\d+)\b`)
+	reIfGponONUHeader   = regexp.MustCompile(`^interface\s+gpon-onu_(\d+/\d+/\d+:\d+)\b`)
+	reIfServicePortVLAN = regexp.MustCompile(`(?i)\bservice-port\s+\d+\s+vport\s+\d+\s+user-vlan\s+\d+\s+vlan\s+(\d+)`)
+	reGlobalVLANBlock   = regexp.MustCompile(`(?i)^vlan\s+(\d+)$`)
+	reVLANDatabaseList  = regexp.MustCompile(`(?i)^vlan\s+([0-9,\-\s]+)$`)
+	reVLANNameLine      = regexp.MustCompile(`(?i)^name\s+(.+)$`)
+	reUplinkIfHeader    = regexp.MustCompile(`(?i)^interface\s+((?:gei|xgei|smartgroup)[0-9_/\.-]+)\b`)
+	reSwitchportVLANTag = regexp.MustCompile(`(?i)\bswitchport\s+vlan\s+([0-9,\-]+)\s+tag\b`)
+	reWanIPStatic       = regexp.MustCompile(`(?i)\bwan-ip\s+\d+\s+mode\s+static\b.*?\bip-address\s+(\d+\.\d+\.\d+\.\d+)(?:\s+mask\s+(\d+\.\d+\.\d+\.\d+))?`)
+	reWanIPStaticProf   = regexp.MustCompile(`(?i)\bwan-ip\s+\d+\s+mode\s+static\s+ip-profile\s+(\S+)`)
+	reWanIPDHCP         = regexp.MustCompile(`(?i)\bwan-ip\s+\d+\s+mode\s+dhcp\b`)
+	reIPHostAddr        = regexp.MustCompile(`(?i)\bip-host\s+(\d+)\s+ip\s+(\d+\.\d+\.\d+\.\d+)(?:\s+mask\s+(\d+\.\d+\.\d+\.\d+))?(?:\s+gateway\s+(\d+\.\d+\.\d+\.\d+))?`)
+	reIPHostDHCP        = regexp.MustCompile(`(?i)\bip-host\s+(\d+)\s+dhcp-enable\s+true\b`)
 	reServiceGem2VLAN   = regexp.MustCompile(`(?i)\bservice\s+\S+\s+gemport\s+2\s+vlan\s+(\d+)`)
+	reFlow2VLAN         = regexp.MustCompile(`(?i)\bflow\s+2\s+pri\s+\d+\s+vlan\s+(\d+)`)
 	reVLANFilterIPHost  = regexp.MustCompile(`(?i)\bvlan-filter\s+iphost\s+(\d+)\s+pri\s+\d+\s+vlan\s+(\d+)`)
 	reWanIPVLANProfile  = regexp.MustCompile(`(?i)\bvlan-profile\s+(\S+)`)
+	reSecurityMgmt      = regexp.MustCompile(`(?i)\bsecurity-mgmt\s+\d+\s+state\s+enable\b`)
+	reTR069ACSLine      = regexp.MustCompile(`(?i)\btr069-mgmt\s+\d+\s+acs\s+(\S+)`)
+	reTR069TagLine      = regexp.MustCompile(`(?i)\btr069-mgmt\s+\d+\s+tag\s+pri\s+\d+\s+vlan\s+(\d+)`)
+	reTR069UnlockLine   = regexp.MustCompile(`(?i)\btr069-mgmt\s+\d+\s+state\s+unlock\b`)
 )
 
 // ScanMgmtIPs reads the FULL untruncated running-config via Telnet CLI (show running-config)
@@ -36,13 +52,16 @@ func (a *ZteC320Adapter) ScanMgmtIPs(ctx context.Context) (*olt.MgmtIPScanResult
 	return res, nil
 }
 
-// ParseRunningConfigMgmtInventory extracts global ONU IP/VLAN profiles and assigned management IPs
-// across all `pon-onu-mng` blocks from a full ZTE C320 running-config.
+// ParseRunningConfigMgmtInventory extracts global ONU IP/VLAN profiles, VLAN registry state
+// (uplink tagging + per-VLAN ONU counts), and assigned management/TR-069 settings across all
+// `pon-onu-mng` blocks from a full ZTE C320 running-config in a single pass.
 func ParseRunningConfigMgmtInventory(raw string) *olt.MgmtIPScanResult {
 	res := &olt.MgmtIPScanResult{
 		UsedIPs:      make([]olt.UsedMgmtIP, 0),
 		IPProfiles:   make([]olt.DiscoveredIPProfile, 0),
 		VLANProfiles: make([]olt.DiscoveredVLANProfile, 0),
+		VLANs:        make([]olt.DiscoveredVLAN, 0),
+		ONUMgmt:      make(map[string]olt.ONUMgmtStatus),
 		ScannedBytes: len(raw),
 		ReadOnly:     true,
 	}
@@ -52,9 +71,48 @@ func ParseRunningConfigMgmtInventory(raw string) *olt.MgmtIPScanResult {
 	vlanByProfName := make(map[string]int)
 	seenUsedIP := make(map[string]bool)
 
+	type vlanAcc struct {
+		name        string
+		uplinkPorts map[string]bool
+		onus        map[string]bool
+	}
+	vlanMap := make(map[int]*vlanAcc)
+	ensureVLAN := func(vid int) *vlanAcc {
+		if vid < 1 || vid > 4094 {
+			return nil
+		}
+		v, ok := vlanMap[vid]
+		if !ok {
+			v = &vlanAcc{
+				uplinkPorts: make(map[string]bool),
+				onus:        make(map[string]bool),
+			}
+			vlanMap[vid] = v
+		}
+		return v
+	}
+
 	lines := strings.Split(raw, "\n")
+
+	// Pass 1a: Global sections (vlan database, vlan <id>, uplink switchport, interface gpon-onu, IP/VLAN profiles).
+	inVLANDb := false
+	curGlobalVLAN := 0
+	curUplinkPort := ""
+	curIfONU := ""
+
 	for _, line := range lines {
 		t := strings.TrimSpace(line)
+		if t == "" {
+			continue
+		}
+		if t == "!" {
+			inVLANDb = false
+			curGlobalVLAN = 0
+			curUplinkPort = ""
+			curIfONU = ""
+			continue
+		}
+
 		if m := reGlobalIPProfile.FindStringSubmatch(t); m != nil {
 			name := m[1]
 			if !seenIPProf[name] {
@@ -79,12 +137,95 @@ func ParseRunningConfigMgmtInventory(raw string) *olt.MgmtIPScanResult {
 					CVLAN: cvlan,
 				})
 			}
+			continue
+		}
+
+		low := strings.ToLower(t)
+		if low == "vlan database" {
+			inVLANDb = true
+			curGlobalVLAN = 0
+			curUplinkPort = ""
+			curIfONU = ""
+			continue
+		}
+		if m := reUplinkIfHeader.FindStringSubmatch(t); m != nil {
+			curUplinkPort = m[1]
+			inVLANDb = false
+			curGlobalVLAN = 0
+			curIfONU = ""
+			continue
+		}
+		if m := reIfGponONUHeader.FindStringSubmatch(t); m != nil {
+			curIfONU = m[1]
+			inVLANDb = false
+			curGlobalVLAN = 0
+			curUplinkPort = ""
+			continue
+		}
+
+		// Inside vlan <id> block
+		if curGlobalVLAN > 0 {
+			if m := reVLANNameLine.FindStringSubmatch(t); m != nil {
+				if acc := ensureVLAN(curGlobalVLAN); acc != nil && acc.name == "" {
+					acc.name = strings.TrimSpace(m[1])
+				}
+			}
+			continue
+		}
+
+		// Single `vlan <id>` block header OR `vlan 100,200-205` inside `vlan database`
+		if !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") {
+			if m := reGlobalVLANBlock.FindStringSubmatch(t); m != nil {
+				vid, _ := strconv.Atoi(m[1])
+				ensureVLAN(vid)
+				curGlobalVLAN = vid
+				inVLANDb = false
+				curUplinkPort = ""
+				curIfONU = ""
+				continue
+			}
+		}
+		if inVLANDb {
+			if m := reVLANDatabaseList.FindStringSubmatch(t); m != nil {
+				for _, vid := range parseVLANTokenList(m[1]) {
+					ensureVLAN(vid)
+				}
+			}
+			continue
+		}
+
+		// Uplink tagged VLAN detection
+		if curUplinkPort != "" {
+			if m := reSwitchportVLANTag.FindStringSubmatch(t); m != nil {
+				for _, vid := range parseVLANTokenList(m[1]) {
+					if acc := ensureVLAN(vid); acc != nil {
+						acc.uplinkPorts[curUplinkPort] = true
+					}
+				}
+			}
+			continue
+		}
+
+		// Per-ONU service-port VLAN usage count
+		if curIfONU != "" {
+			if m := reIfServicePortVLAN.FindStringSubmatch(t); m != nil {
+				vid, _ := strconv.Atoi(m[1])
+				if acc := ensureVLAN(vid); acc != nil {
+					acc.onus[curIfONU] = true
+				}
+			}
+			continue
 		}
 	}
 
+	// Pass 1b: Parse `pon-onu-mng` blocks for used management IPs & per-ONU management/TR-069 state.
 	var curONU string
 	var curSvcGem2VLAN int
+	var curFlow2VLAN int
 	var curIPHostVLAN map[string]int
+	var curStatus olt.ONUMgmtStatus
+	var hasGem2OrFlow2 bool
+	var hasAnyIPHostOrWan bool
 	type pendingUsed struct {
 		ip      string
 		mode    string
@@ -95,11 +236,7 @@ func ParseRunningConfigMgmtInventory(raw string) *olt.MgmtIPScanResult {
 	var curEntries []pendingUsed
 
 	flushBlock := func() {
-		if curONU == "" || len(curEntries) == 0 {
-			curONU = ""
-			curSvcGem2VLAN = 0
-			curIPHostVLAN = nil
-			curEntries = nil
+		if curONU == "" {
 			return
 		}
 		for _, ent := range curEntries {
@@ -124,11 +261,53 @@ func ParseRunningConfigMgmtInventory(raw string) *olt.MgmtIPScanResult {
 				Mode:  ent.mode,
 				VLAN:  vlan,
 			})
+			if curStatus.VLAN == 0 && vlan > 0 {
+				curStatus.VLAN = vlan
+			}
 		}
+		if curStatus.VLAN == 0 {
+			if curStatus.Mode == "flow_based" {
+				if v := curIPHostVLAN["2"]; v > 0 {
+					curStatus.VLAN = v
+				} else if curFlow2VLAN > 0 {
+					curStatus.VLAN = curFlow2VLAN
+				}
+			} else if curSvcGem2VLAN > 0 {
+				curStatus.VLAN = curSvcGem2VLAN
+			}
+		}
+		if hasGem2OrFlow2 && !hasAnyIPHostOrWan {
+			curStatus.Enabled = true
+			curStatus.ServicePortOnly = true
+			if curStatus.IPMode == "" {
+				curStatus.IPMode = "inactive"
+			}
+		}
+		if curStatus.Enabled || curStatus.TR069Enabled || curStatus.RemoteAccess {
+			if curStatus.IPMode == "" {
+				curStatus.IPMode = "inactive"
+			}
+			res.ONUMgmt[curONU] = curStatus
+		}
+		if curStatus.VLAN > 0 {
+			if acc := ensureVLAN(curStatus.VLAN); acc != nil {
+				acc.onus[curONU] = true
+			}
+		}
+		if curStatus.TR069VLAN > 0 {
+			if acc := ensureVLAN(curStatus.TR069VLAN); acc != nil {
+				acc.onus[curONU] = true
+			}
+		}
+
 		curONU = ""
 		curSvcGem2VLAN = 0
+		curFlow2VLAN = 0
 		curIPHostVLAN = nil
 		curEntries = nil
+		curStatus = olt.ONUMgmtStatus{}
+		hasGem2OrFlow2 = false
+		hasAnyIPHostOrWan = false
 	}
 
 	for _, line := range lines {
@@ -141,6 +320,7 @@ func ParseRunningConfigMgmtInventory(raw string) *olt.MgmtIPScanResult {
 			flushBlock()
 			curONU = m[1]
 			curIPHostVLAN = make(map[string]int)
+			curStatus = olt.ONUMgmtStatus{ONUID: curONU}
 			continue
 		}
 		if curONU == "" {
@@ -148,10 +328,30 @@ func ParseRunningConfigMgmtInventory(raw string) *olt.MgmtIPScanResult {
 		}
 		if m := reServiceGem2VLAN.FindStringSubmatch(t); m != nil {
 			curSvcGem2VLAN, _ = strconv.Atoi(m[1])
+			hasGem2OrFlow2 = true
+			if curStatus.Mode == "" {
+				curStatus.Mode = "service_based"
+			}
+			if curStatus.VLAN == 0 {
+				curStatus.VLAN = curSvcGem2VLAN
+			}
+		}
+		if m := reFlow2VLAN.FindStringSubmatch(t); m != nil {
+			curFlow2VLAN, _ = strconv.Atoi(m[1])
+			hasGem2OrFlow2 = true
+			if curStatus.Mode == "" {
+				curStatus.Mode = "flow_based"
+			}
+			if curStatus.VLAN == 0 {
+				curStatus.VLAN = curFlow2VLAN
+			}
 		}
 		if m := reVLANFilterIPHost.FindStringSubmatch(t); m != nil {
 			if v, err := strconv.Atoi(m[2]); err == nil {
 				curIPHostVLAN[m[1]] = v
+				if m[1] == "2" && curStatus.VLAN == 0 {
+					curStatus.VLAN = v
+				}
 			}
 		}
 		if m := reWanIPStatic.FindStringSubmatch(t); m != nil {
@@ -164,6 +364,27 @@ func ParseRunningConfigMgmtInventory(raw string) *olt.MgmtIPScanResult {
 				mode:  "service_based",
 				vprof: vprof,
 			})
+			hasAnyIPHostOrWan = true
+			curStatus.Enabled = true
+			curStatus.Mode = "service_based"
+			curStatus.IPMode = "static"
+			curStatus.IP = m[1]
+			curStatus.Mask = m[2]
+			curStatus.VLANProfile = vprof
+			if pm := reWanIPStaticProf.FindStringSubmatch(t); pm != nil {
+				curStatus.IPProfile = pm[1]
+			}
+		} else if reWanIPDHCP.MatchString(t) {
+			hasAnyIPHostOrWan = true
+			curStatus.Enabled = true
+			curStatus.Mode = "service_based"
+			curStatus.IPMode = "dhcp"
+			if pm := reWanIPVLANProfile.FindStringSubmatch(t); pm != nil {
+				curStatus.VLANProfile = pm[1]
+				if v, ok := vlanByProfName[strings.ToLower(pm[1])]; ok && curStatus.VLAN == 0 {
+					curStatus.VLAN = v
+				}
+			}
 		}
 		if m := reIPHostAddr.FindStringSubmatch(t); m != nil {
 			curEntries = append(curEntries, pendingUsed{
@@ -171,10 +392,109 @@ func ParseRunningConfigMgmtInventory(raw string) *olt.MgmtIPScanResult {
 				mode:    "flow_based",
 				hostIdx: m[1],
 			})
+			if m[1] == "2" || curStatus.IP == "" {
+				hasAnyIPHostOrWan = true
+				curStatus.Enabled = true
+				curStatus.Mode = "flow_based"
+				curStatus.IPMode = "static"
+				curStatus.IP = m[2]
+				if m[3] != "" {
+					curStatus.Mask = m[3]
+				}
+				if m[4] != "" {
+					curStatus.Gateway = m[4]
+				}
+			}
+		} else if m := reIPHostDHCP.FindStringSubmatch(t); m != nil {
+			if m[1] == "2" || curStatus.IPMode == "" {
+				hasAnyIPHostOrWan = true
+				curStatus.Enabled = true
+				curStatus.Mode = "flow_based"
+				curStatus.IPMode = "dhcp"
+			}
+		}
+		if reSecurityMgmt.MatchString(t) {
+			curStatus.RemoteAccess = true
+		}
+		if reTR069UnlockLine.MatchString(t) {
+			curStatus.TR069Enabled = true
+		}
+		if m := reTR069ACSLine.FindStringSubmatch(t); m != nil {
+			curStatus.TR069Enabled = true
+			curStatus.TR069URL = sanitizeTR069URL(m[1])
+		}
+		if m := reTR069TagLine.FindStringSubmatch(t); m != nil {
+			curStatus.TR069Enabled = true
+			if v, err := strconv.Atoi(m[1]); err == nil {
+				curStatus.TR069VLAN = v
+			}
 		}
 	}
 	flushBlock()
+
+	// Build sorted DiscoveredVLAN slice
+	vids := make([]int, 0, len(vlanMap))
+	for vid := range vlanMap {
+		vids = append(vids, vid)
+	}
+	sort.Ints(vids)
+	for _, vid := range vids {
+		acc := vlanMap[vid]
+		ports := make([]string, 0, len(acc.uplinkPorts))
+		for p := range acc.uplinkPorts {
+			ports = append(ports, p)
+		}
+		sort.Strings(ports)
+		res.VLANs = append(res.VLANs, olt.DiscoveredVLAN{
+			VLANID:       vid,
+			Name:         acc.name,
+			UplinkTagged: len(ports) > 0,
+			UplinkPorts:  ports,
+			ONUCount:     len(acc.onus),
+		})
+	}
+
 	return res
+}
+
+func parseVLANTokenList(raw string) []int {
+	var out []int
+	seen := make(map[int]bool)
+	for _, tok := range strings.Split(raw, ",") {
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			continue
+		}
+		if strings.Contains(tok, "-") {
+			parts := strings.SplitN(tok, "-", 2)
+			a, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+			b, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+			if err1 == nil && err2 == nil && a >= 1 && b <= 4094 && a <= b && (b-a) <= 4094 {
+				for v := a; v <= b; v++ {
+					if !seen[v] {
+						seen[v] = true
+						out = append(out, v)
+					}
+				}
+			}
+			continue
+		}
+		if v, err := strconv.Atoi(tok); err == nil && v >= 1 && v <= 4094 && !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func sanitizeTR069URL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if idx := strings.Index(s, "@"); idx != -1 {
+		if schemeIdx := strings.Index(s, "://"); schemeIdx != -1 && schemeIdx+3 < idx {
+			return s[:schemeIdx+3] + s[idx+1:]
+		}
+	}
+	return s
 }
 
 // SuggestFreeMgmtIPs computes free management IPs inside a configurable IPv4 CIDR/range
