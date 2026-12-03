@@ -192,6 +192,9 @@ type ProvisionRequest struct {
 	UpProfile   string `json:"up_profile,omitempty"`
 	DownProfile string `json:"down_profile,omitempty"`
 	EthPort     int    `json:"eth_port,omitempty"`
+	EthPorts    string `json:"eth_ports,omitempty"`   // CSV ports 1..8 e.g. "1" or "1,2,3,4"
+	PortTarget  string `json:"port_target,omitempty"` // "" (legacy) | eth | veip | both
+	PortMode    string `json:"port_mode,omitempty"`   // "" (legacy) | tag | trunk | hybrid | transparent
 	PortState   string `json:"port_state,omitempty"`  // lock | unlock
 	AdminState  string `json:"admin_state,omitempty"` // enable | disable
 	PPPoEUser   string `json:"pppoe_user,omitempty"`

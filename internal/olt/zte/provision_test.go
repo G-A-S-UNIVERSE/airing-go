@@ -354,3 +354,179 @@ func TestApplyProvisionMockTelnetFlows(t *testing.T) {
 		t.Fatalf("unexpected trunk CLI commands:\n%s", trJoined)
 	}
 }
+
+func TestBridgeAndTrunkPortModeOptions(t *testing.T) {
+	ad := New(Config{})
+
+	// 1. Bridge Access ETH murni multi-port (no VEIP)
+	p1, err := ad.PreviewProvision(context.Background(), olt.ProvisionRequest{
+		Action:     "authorize_bridge",
+		ONUID:      "1/1/10:21",
+		SN:         "HWTCE1423FB4",
+		Name:       "SFU_ACCESS",
+		VLAN:       205,
+		PortTarget: "eth",
+		PortMode:   "tag",
+		EthPorts:   "1,2,3,4",
+	})
+	if err != nil {
+		t.Fatalf("eth tag multi-port err: %v", err)
+	}
+	j1 := strings.Join(p1.Commands, "\n")
+	if strings.Contains(j1, "veip") {
+		t.Fatalf("expected no veip commands in eth-only bridge:\n%s", j1)
+	}
+	for _, want := range []string{
+		"vlan port eth_0/1 mode tag vlan 205",
+		"vlan port eth_0/2 mode tag vlan 205",
+		"vlan port eth_0/3 mode tag vlan 205",
+		"vlan port eth_0/4 mode tag vlan 205",
+	} {
+		if !strings.Contains(j1, want) {
+			t.Fatalf("missing %q in:\n%s", want, j1)
+		}
+	}
+
+	// 2. Bridge Trunk Tagged single VLAN (mode trunk)
+	p2, err := ad.PreviewProvision(context.Background(), olt.ProvisionRequest{
+		Action:     "authorize_bridge",
+		ONUID:      "1/1/10:21",
+		SN:         "HWTCE1423FB4",
+		Name:       "BRIDGE_TAGGED",
+		VLAN:       205,
+		PortTarget: "eth",
+		PortMode:   "trunk",
+		EthPorts:   "1",
+	})
+	if err != nil {
+		t.Fatalf("eth trunk single vlan err: %v", err)
+	}
+	j2 := strings.Join(p2.Commands, "\n")
+	if strings.Contains(j2, "def-vlan") || strings.Contains(j2, "veip") {
+		t.Fatalf("unexpected def-vlan/veip in eth trunk:\n%s", j2)
+	}
+	if !strings.Contains(j2, "vlan port eth_0/1 mode trunk") || !strings.Contains(j2, "vlan port eth_0/1 vlan 205") {
+		t.Fatalf("missing trunk lines in:\n%s", j2)
+	}
+
+	// 3. Bridge Trunk Tagged multi-VLAN & multi-port
+	p3, err := ad.PreviewProvision(context.Background(), olt.ProvisionRequest{
+		Action:     "authorize_bridge",
+		ONUID:      "1/1/10:21",
+		SN:         "HWTCE1423FB4",
+		Name:       "BRIDGE_TRUNK_MULTI",
+		VLAN:       205,
+		VLANList:   "205,777",
+		PortTarget: "eth",
+		PortMode:   "trunk",
+		EthPorts:   "1,2",
+	})
+	if err != nil {
+		t.Fatalf("eth trunk multi-vlan err: %v", err)
+	}
+	j3 := strings.Join(p3.Commands, "\n")
+	for _, want := range []string{
+		"service-port 1 vport 1 user-vlan 205 vlan 205",
+		"service-port 2 vport 1 user-vlan 777 vlan 777",
+		"service SVC1 gemport 1 vlan 205",
+		"service SVC2 gemport 1 vlan 777",
+		"vlan port eth_0/1 mode trunk",
+		"vlan port eth_0/1 vlan 205,777",
+		"vlan port eth_0/2 mode trunk",
+		"vlan port eth_0/2 vlan 205,777",
+	} {
+		if !strings.Contains(j3, want) {
+			t.Fatalf("missing %q in:\n%s", want, j3)
+		}
+	}
+
+	// 4. Bridge Hybrid (def-vlan + VLANList)
+	p4, err := ad.PreviewProvision(context.Background(), olt.ProvisionRequest{
+		Action:     "authorize_bridge",
+		ONUID:      "1/1/10:21",
+		SN:         "HWTCE1423FB4",
+		Name:       "BRIDGE_HYBRID",
+		VLAN:       205,
+		VLANList:   "205,777",
+		PortTarget: "eth",
+		PortMode:   "hybrid",
+		EthPorts:   "1",
+	})
+	if err != nil {
+		t.Fatalf("eth hybrid err: %v", err)
+	}
+	j4 := strings.Join(p4.Commands, "\n")
+	if !strings.Contains(j4, "vlan port eth_0/1 mode hybrid def-vlan 205") || !strings.Contains(j4, "vlan port eth_0/1 vlan 205,777") {
+		t.Fatalf("missing hybrid lines in:\n%s", j4)
+	}
+
+	// 5. Bridge Transparent
+	p5, err := ad.PreviewProvision(context.Background(), olt.ProvisionRequest{
+		Action:     "authorize_bridge",
+		ONUID:      "1/1/10:21",
+		SN:         "HWTCE1423FB4",
+		Name:       "BRIDGE_TRANSP",
+		VLAN:       205,
+		PortTarget: "eth",
+		PortMode:   "transparent",
+		EthPorts:   "1",
+	})
+	if err != nil {
+		t.Fatalf("eth transparent err: %v", err)
+	}
+	j5 := strings.Join(p5.Commands, "\n")
+	if !strings.Contains(j5, "vlan port eth_0/1 mode transparent") {
+		t.Fatalf("missing transparent line in:\n%s", j5)
+	}
+
+	// 6. Bridge VEIP murni (no eth_0/)
+	p6, err := ad.PreviewProvision(context.Background(), olt.ProvisionRequest{
+		Action:     "authorize_bridge",
+		ONUID:      "1/1/10:21",
+		SN:         "HWTCE1423FB4",
+		Name:       "BRIDGE_VEIP",
+		VLAN:       205,
+		PortTarget: "veip",
+		PortMode:   "tag",
+	})
+	if err != nil {
+		t.Fatalf("veip-only bridge err: %v", err)
+	}
+	j6 := strings.Join(p6.Commands, "\n")
+	if strings.Contains(j6, "eth_0/") || !strings.Contains(j6, "veip 1 state unlock") || !strings.Contains(j6, "vlan port veip_1 mode hybrid") {
+		t.Fatalf("unexpected veip-only bridge CLI:\n%s", j6)
+	}
+
+	// 7. authorize_trunk with explicit port_mode=trunk omits def-vlan
+	p7, err := ad.PreviewProvision(context.Background(), olt.ProvisionRequest{
+		Action:   "authorize_trunk",
+		ONUID:    "1/1/10:21",
+		SN:       "HWTCE1423FB4",
+		Name:     "TRUNK_PURE",
+		VLAN:     205,
+		VLANList: "205,777",
+		EthPorts: "1",
+		PortMode: "trunk",
+	})
+	if err != nil {
+		t.Fatalf("authorize_trunk trunk mode err: %v", err)
+	}
+	j7 := strings.Join(p7.Commands, "\n")
+	if strings.Contains(j7, "def-vlan") || !strings.Contains(j7, "vlan port eth_0/1 mode trunk") {
+		t.Fatalf("unexpected authorize_trunk trunk mode CLI:\n%s", j7)
+	}
+
+	// 8. Negative validation cases
+	badCases := []olt.ProvisionRequest{
+		{Action: "authorize_bridge", ONUID: "1/1/10:21", SN: "HWTCE1423FB4", Name: "BAD", VLAN: 205, PortTarget: "eth", PortMode: "bad"},
+		{Action: "authorize_bridge", ONUID: "1/1/10:21", SN: "HWTCE1423FB4", Name: "BAD", VLAN: 205, PortTarget: "bad", EthPort: 1},
+		{Action: "authorize_bridge", ONUID: "1/1/10:21", SN: "HWTCE1423FB4", Name: "BAD", VLAN: 205, PortTarget: "eth", EthPorts: "1;reload"},
+		{Action: "authorize_bridge", ONUID: "1/1/10:21", SN: "HWTCE1423FB4", Name: "BAD", VLAN: 205, PortTarget: "eth", EthPorts: "9"},
+		{Action: "authorize_bridge", ONUID: "1/1/10:21", SN: "HWTCE1423FB4", Name: "BAD", VLAN: 205, PortTarget: "eth"},
+	}
+	for i, tc := range badCases {
+		if _, err := ad.PreviewProvision(context.Background(), tc); err == nil {
+			t.Fatalf("bad case %d expected validation error, got nil", i)
+		}
+	}
+}

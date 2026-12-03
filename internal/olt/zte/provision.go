@@ -23,6 +23,7 @@ const confirmTokenTTL = 5 * time.Minute
 var (
 	reWritePromptLine    = regexp.MustCompile(`(?m)^[A-Za-z][A-Za-z0-9_.\-/]*(?:\([^)]+\))?[#>\]]\s*$`)
 	reConfirmYesNoPrompt = regexp.MustCompile(`(?i)(confirm[^?\n]*\?\s*\[yes/no\]|\[yes/no\]\s*:?\s*$|please input yes or no)`)
+	reStrictPortList     = regexp.MustCompile(`^[0-9,\s]{1,32}$`)
 )
 
 type previewTokenEntry struct {
@@ -185,20 +186,71 @@ func renderProvisionCommands(req olt.ProvisionRequest) (action, onuID string, cm
 
 		switch action {
 		case "authorize_bridge":
+			rawTarget := strings.ToLower(strings.TrimSpace(req.PortTarget))
+			switch rawTarget {
+			case "", "eth", "veip", "both":
+			default:
+				return "", "", nil, false, false, fmt.Errorf("zte_c320: invalid port_target %q (expected eth, veip, or both)", req.PortTarget)
+			}
+			rawMode := strings.ToLower(strings.TrimSpace(req.PortMode))
+			switch rawMode {
+			case "", "tag", "trunk", "hybrid", "transparent":
+			default:
+				return "", "", nil, false, false, fmt.Errorf("zte_c320: invalid port_mode %q (expected tag, trunk, hybrid, or transparent)", req.PortMode)
+			}
+			ports, perr := parseEthPorts(req.EthPort, req.EthPorts)
+			if perr != nil {
+				return "", "", nil, false, false, perr
+			}
+			mode := rawMode
+			if mode == "" {
+				mode = "tag"
+			}
+			target := rawTarget
+			if target == "" {
+				if len(ports) > 0 {
+					target = "both"
+				} else {
+					target = "veip"
+				}
+			}
+			if (target == "eth" || target == "both") && len(ports) == 0 {
+				return "", "", nil, false, false, fmt.Errorf("zte_c320: eth_port or eth_ports (1..8) is required for port_target %q", target)
+			}
+
+			vlans := []int{req.VLAN}
+			vlist := strconv.Itoa(req.VLAN)
+			if (mode == "trunk" || mode == "hybrid") || (rawMode != "" && (strings.TrimSpace(req.VLANList) != "" || req.VLAN2 != 0)) {
+				if req.VLAN2 != 0 && (req.VLAN2 < 1 || req.VLAN2 > 4094) {
+					return "", "", nil, false, false, fmt.Errorf("zte_c320: invalid vlan_2 %d (expected 1..4094)", req.VLAN2)
+				}
+				var verr error
+				vlans, vlist, verr = parseTrunkVLANs(req.VLAN, req.VLAN2, req.VLANList)
+				if verr != nil {
+					return "", "", nil, false, false, verr
+				}
+			}
+
 			cmds = append(cmds,
 				fmt.Sprintf("  tcont 1 name HSI profile %s", upProf),
 				"  gemport 1 tcont 1",
 				fmt.Sprintf("  gemport 1 traffic-limit downstream %s", downProf),
-				fmt.Sprintf("  service-port 1 vport 1 user-vlan %d vlan %d", req.VLAN, req.VLAN),
+			)
+			for i, tv := range vlans {
+				cmds = append(cmds, fmt.Sprintf("  service-port %d vport 1 user-vlan %d vlan %d", i+1, tv, tv))
+			}
+			cmds = append(cmds,
 				"exit",
 				fmt.Sprintf("pon-onu-mng gpon-onu_%s", onuID),
-				fmt.Sprintf("  service 1 gemport 1 vlan %d", req.VLAN),
-				"  veip 1 state unlock",
-				"  vlan port veip_1 mode hybrid",
 			)
-			if req.EthPort >= 1 && req.EthPort <= 8 {
-				cmds = append(cmds, fmt.Sprintf("  vlan port eth_0/%d mode tag vlan %d", req.EthPort, req.VLAN))
+			if len(vlans) == 1 {
+				cmds = append(cmds, fmt.Sprintf("  service 1 gemport 1 vlan %d", vlans[0]))
+			} else {
+				for i, tv := range vlans {
+					cmds = append(cmds, fmt.Sprintf("  service SVC%d gemport 1 vlan %d", i+1, tv))
+				}
 			}
+			cmds = appendZTEPortVLANCommands(cmds, target, mode, req.VLAN, vlist, ports)
 		case "authorize_pppoe":
 			user := strings.TrimSpace(req.PPPoEUser)
 			if hasForbiddenCLIControl(user) || !reStrictUser.MatchString(user) {
@@ -228,9 +280,21 @@ func renderProvisionCommands(req olt.ProvisionRequest) (action, onuID string, cm
 				"  security-mgmt 212 state enable mode forward protocol web",
 			)
 		case "authorize_trunk":
-			ethPort := req.EthPort
-			if ethPort < 1 || ethPort > 8 {
+			ports, perr := parseEthPorts(req.EthPort, req.EthPorts)
+			if perr != nil || len(ports) == 0 {
+				if perr != nil {
+					return "", "", nil, false, false, perr
+				}
 				return "", "", nil, false, false, fmt.Errorf("zte_c320: invalid eth_port %d (expected 1..8)", req.EthPort)
+			}
+			mode := strings.ToLower(strings.TrimSpace(req.PortMode))
+			if mode == "" {
+				mode = "hybrid"
+			}
+			switch mode {
+			case "hybrid", "trunk", "transparent":
+			default:
+				return "", "", nil, false, false, fmt.Errorf("zte_c320: invalid port_mode %q for authorize_trunk (expected hybrid, trunk, or transparent)", req.PortMode)
 			}
 			if req.VLAN2 != 0 && (req.VLAN2 < 1 || req.VLAN2 > 4094) {
 				return "", "", nil, false, false, fmt.Errorf("zte_c320: invalid vlan_2 %d (expected 1..4094)", req.VLAN2)
@@ -254,10 +318,7 @@ func renderProvisionCommands(req olt.ProvisionRequest) (action, onuID string, cm
 			for i, tv := range trunkVLANs {
 				cmds = append(cmds, fmt.Sprintf("  service SVC%d gemport 1 vlan %d", i+1, tv))
 			}
-			cmds = append(cmds,
-				fmt.Sprintf("  vlan port eth_0/%d mode hybrid def-vlan %d", ethPort, req.VLAN),
-				fmt.Sprintf("  vlan port eth_0/%d vlan %s", ethPort, vlist),
-			)
+			cmds = appendZTEPortVLANCommands(cmds, "eth", mode, req.VLAN, vlist, ports)
 		}
 		if len(acsCmds) > 0 {
 			cmds = append(cmds, acsCmds...)
@@ -494,6 +555,74 @@ func parseTrunkVLANs(primary, secondary int, rawList string) ([]int, string, err
 		strs[i] = strconv.Itoa(v)
 	}
 	return out, strings.Join(strs, ","), nil
+}
+
+func parseEthPorts(single int, rawList string) ([]int, error) {
+	trimmed := strings.TrimSpace(rawList)
+	if trimmed != "" {
+		if hasForbiddenCLIControl(trimmed) || !reStrictPortList.MatchString(trimmed) {
+			return nil, fmt.Errorf("zte_c320: invalid eth_ports %q (expected CSV 1..8)", rawList)
+		}
+		seen := make(map[int]bool, 8)
+		out := make([]int, 0, 8)
+		for _, tok := range strings.Split(trimmed, ",") {
+			tok = strings.TrimSpace(tok)
+			if tok == "" {
+				continue
+			}
+			p, err := strconv.Atoi(tok)
+			if err != nil || p < 1 || p > 8 {
+				return nil, fmt.Errorf("zte_c320: invalid eth port in eth_ports %q (expected 1..8)", tok)
+			}
+			if !seen[p] {
+				seen[p] = true
+				out = append(out, p)
+			}
+		}
+		if len(out) == 0 {
+			return nil, fmt.Errorf("zte_c320: invalid eth_ports %q (expected at least one port 1..8)", rawList)
+		}
+		return out, nil
+	}
+	if single == 0 {
+		return nil, nil
+	}
+	if single < 1 || single > 8 {
+		return nil, fmt.Errorf("zte_c320: invalid eth_port %d (expected 1..8)", single)
+	}
+	return []int{single}, nil
+}
+
+func appendZTEPortVLANCommands(cmds []string, target, mode string, primaryVLAN int, vlist string, ports []int) []string {
+	if target == "veip" || target == "both" {
+		cmds = append(cmds, "  veip 1 state unlock")
+		if mode == "transparent" {
+			cmds = append(cmds, "  vlan port veip_1 mode transparent")
+		} else {
+			cmds = append(cmds, "  vlan port veip_1 mode hybrid")
+		}
+	}
+	if target == "eth" || target == "both" {
+		for _, p := range ports {
+			switch mode {
+			case "tag":
+				cmds = append(cmds, fmt.Sprintf("  vlan port eth_0/%d mode tag vlan %d", p, primaryVLAN))
+			case "trunk":
+				cmds = append(cmds,
+					fmt.Sprintf("  vlan port eth_0/%d mode trunk", p),
+					fmt.Sprintf("  vlan port eth_0/%d vlan %s", p, vlist),
+				)
+			case "hybrid":
+				cmds = append(cmds,
+					fmt.Sprintf("  vlan port eth_0/%d mode hybrid def-vlan %d", p, primaryVLAN),
+					fmt.Sprintf("  vlan port eth_0/%d vlan %s", p, vlist),
+				)
+			case "transparent":
+				cmds = append(cmds, fmt.Sprintf("  vlan port eth_0/%d mode transparent", p))
+			}
+		}
+	}
+	return cmds
 }
 
 // ValidateWriteCommands ensures rendered CLI lines contain no injection characters or chassis-wide dangerous commands.
