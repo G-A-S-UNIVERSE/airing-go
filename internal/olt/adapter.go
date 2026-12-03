@@ -158,10 +158,62 @@ type UplinkPort struct {
 
 // OLTProfiles holds configured GPON profiles discovered read-only from an OLT.
 type OLTProfiles struct {
-	Tconts   []string `json:"tconts"`
-	Traffics []string `json:"traffics"`
-	VLANs    []string `json:"vlans"`
-	ONUTypes []string `json:"onu_types"`
+	Tconts     []string `json:"tconts"`
+	Traffics   []string `json:"traffics"`
+	VLANs      []string `json:"vlans"`
+	ONUTypes   []string `json:"onu_types"`
+	IPProfiles []string `json:"ip_profiles,omitempty"`
+}
+
+// DiscoveredIPProfile holds a global `onu profile ip` parsed from OLT config.
+type DiscoveredIPProfile struct {
+	Name       string `json:"name"`
+	Gateway    string `json:"gateway,omitempty"`
+	PrimaryDNS string `json:"primary_dns,omitempty"`
+	SecondDNS  string `json:"second_dns,omitempty"`
+}
+
+// DiscoveredVLANProfile holds a global `onu profile vlan` parsed from OLT config.
+type DiscoveredVLANProfile struct {
+	Name  string `json:"name"`
+	CVLAN int    `json:"cvlan,omitempty"`
+}
+
+// UsedMgmtIP records a management IP already assigned on an ONU.
+type UsedMgmtIP struct {
+	IP    string `json:"ip"`
+	ONUID string `json:"onu_id"`
+	Mode  string `json:"mode"` // service_based | flow_based
+	VLAN  int    `json:"vlan,omitempty"`
+}
+
+// MgmtIPScanResult holds full untruncated management IP inventory from an OLT.
+type MgmtIPScanResult struct {
+	Key          string                  `json:"key"`
+	UsedIPs      []UsedMgmtIP            `json:"used_ips"`
+	IPProfiles   []DiscoveredIPProfile   `json:"ip_profiles"`
+	VLANProfiles []DiscoveredVLANProfile `json:"vlan_profiles"`
+	ScannedBytes int                     `json:"scanned_bytes"`
+	ReadOnly     bool                    `json:"read_only"`
+}
+
+// MgmtIPSuggestion holds free IP auto-suggestion results within a target subnet.
+type MgmtIPSuggestion struct {
+	Key          string                  `json:"key"`
+	CIDR         string                  `json:"cidr,omitempty"`
+	Gateway      string                  `json:"gateway,omitempty"`
+	Mask         string                  `json:"mask,omitempty"`
+	StartIP      string                  `json:"start_ip,omitempty"`
+	EndIP        string                  `json:"end_ip,omitempty"`
+	TotalUsable  int                     `json:"total_usable"`
+	UsedCount    int                     `json:"used_count"`
+	FreeCount    int                     `json:"free_count"`
+	SuggestedIP  string                  `json:"suggested_ip,omitempty"`
+	FreeIPs      []string                `json:"free_ips"`
+	UsedIPs      []UsedMgmtIP            `json:"used_ips"`
+	IPProfiles   []DiscoveredIPProfile   `json:"ip_profiles"`
+	VLANProfiles []DiscoveredVLANProfile `json:"vlan_profiles"`
+	ReadOnly     bool                    `json:"read_only"`
 }
 
 // RemoteONUInfo holds OMCI remote diagnostics from `show gpon remote-onu ...`.
@@ -200,13 +252,30 @@ type ProvisionRequest struct {
 	PPPoEUser   string `json:"pppoe_user,omitempty"`
 	PPPoEPass   string `json:"pppoe_pass,omitempty"`
 	VLANProfile string `json:"vlan_profile,omitempty"`
-	ACSEnable   bool   `json:"acs_enable,omitempty"`
-	TR069VLAN   int    `json:"tr069_vlan,omitempty"`
-	ACSURL      string `json:"acs_url,omitempty"`
-	ACSUser     string `json:"acs_user,omitempty"`
-	ACSPass     string `json:"acs_pass,omitempty"`
-	ONTBrand    string `json:"ont_brand,omitempty"` // zte | huawei | fiberhome
-	SaveFlash   bool   `json:"save_flash,omitempty"`
+	ACSEnable        bool   `json:"acs_enable,omitempty"`
+	TR069VLAN        int    `json:"tr069_vlan,omitempty"`
+	TR069Pri         *int   `json:"tr069_pri,omitempty"`
+	UseDefaultACS    bool   `json:"use_default_acs,omitempty"`
+	ACSURL           string `json:"acs_url,omitempty"`
+	ACSUser          string `json:"acs_user,omitempty"`
+	ACSPass          string `json:"acs_pass,omitempty"`
+	ONTBrand         string `json:"ont_brand,omitempty"` // zte | huawei | fiberhome
+	MgmtEnable       bool   `json:"mgmt_enable,omitempty"`
+	MgmtMode         string `json:"mgmt_mode,omitempty"`         // service_based | flow_based
+	MgmtIPMode       string `json:"mgmt_ip_mode,omitempty"`      // static | dhcp
+	MgmtVLAN         int    `json:"mgmt_vlan,omitempty"`         // 1..4094 (dynamic, not hardcoded)
+	MgmtUpProfile    string `json:"mgmt_up_profile,omitempty"`   // TCONT 2 profile
+	MgmtDownProfile  string `json:"mgmt_down_profile,omitempty"` // GEM 2 traffic-limit downstream profile
+	MgmtIP           string `json:"mgmt_ip,omitempty"`
+	MgmtMask         string `json:"mgmt_mask,omitempty"`
+	MgmtGateway      string `json:"mgmt_gateway,omitempty"`
+	MgmtDNS1         string `json:"mgmt_dns1,omitempty"`
+	MgmtDNS2         string `json:"mgmt_dns2,omitempty"`
+	MgmtIPProfile    string `json:"mgmt_ip_profile,omitempty"`
+	MgmtVLANProfile  string `json:"mgmt_vlan_profile,omitempty"`
+	MgmtPri          *int   `json:"mgmt_pri,omitempty"`
+	MgmtRemoteAccess *bool  `json:"mgmt_remote_access,omitempty"`
+	SaveFlash        bool   `json:"save_flash,omitempty"`
 }
 
 // ProvisionPreview represents a read-only CLI command dry-run without touching the OLT.
@@ -254,6 +323,11 @@ type SNMPTelemetryProvider interface {
 // ProfileDiscoveryProvider is optionally implemented by adapters supporting read-only GPON profile listing.
 type ProfileDiscoveryProvider interface {
 	ListProfiles(ctx context.Context) (*OLTProfiles, error)
+}
+
+// MgmtIPInventoryProvider scans full running-config read-only for used management IPs and IP/VLAN profiles.
+type MgmtIPInventoryProvider interface {
+	ScanMgmtIPs(ctx context.Context) (*MgmtIPScanResult, error)
 }
 
 // RemoteONUDiagProvider is optionally implemented by adapters supporting `show gpon remote-onu ...`.

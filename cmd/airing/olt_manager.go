@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -53,6 +54,11 @@ type cachedProfiles struct {
 	expiresAt time.Time
 }
 
+type cachedMgmtScan struct {
+	data      *olt.MgmtIPScanResult
+	expiresAt time.Time
+}
+
 // OLTManager caches read-only telemetry and dispatches policy-gated OLT commands.
 type OLTManager struct {
 	mu                      sync.RWMutex
@@ -65,6 +71,7 @@ type OLTManager struct {
 	onuCache                map[string]cachedONUs
 	cardsCache              map[string]cachedCardsUplinks
 	profilesCache           map[string]cachedProfiles
+	mgmtScanCache           map[string]cachedMgmtScan
 }
 
 // NewOLTManager parses AIRING_OLTS_JSON in strict read-only mode; empty string yields an empty manager.
@@ -83,6 +90,7 @@ func NewOLTManagerWithOptions(rawJSON string, writeEnabled, destructiveWriteEnab
 		onuCache:                make(map[string]cachedONUs),
 		cardsCache:              make(map[string]cachedCardsUplinks),
 		profilesCache:           make(map[string]cachedProfiles),
+		mgmtScanCache:           make(map[string]cachedMgmtScan),
 	}
 	trimmed := strings.TrimSpace(rawJSON)
 	if trimmed == "" {
@@ -198,11 +206,18 @@ func (m *OLTManager) Capabilities(key string) (map[string]any, int, error) {
 	if !ok {
 		return nil, http.StatusNotFound, fmt.Errorf("olt %q not configured", key)
 	}
+	acsURL := strings.TrimSpace(os.Getenv("OLT_ACS_URL"))
+	acsUser := strings.TrimSpace(os.Getenv("OLT_ACS_USER"))
+	acsPass := strings.TrimSpace(os.Getenv("OLT_ACS_PASS"))
+	acsConfigured := acsURL != "" && acsUser != "" && acsPass != ""
 	return map[string]any{
 		"olt_key":                   key,
 		"vendor":                    cfg.Vendor,
 		"write_enabled":             m.writeEnabled,
 		"destructive_write_enabled": m.destructiveWriteEnabled,
+		"acs_default_configured":    acsConfigured,
+		"acs_default_url":           acsURL,
+		"acs_default_user":          acsUser,
 		"actions": []string{
 			"authorize_bridge",
 			"authorize_pppoe",
@@ -543,6 +558,51 @@ func (m *OLTManager) GetRemoteONU(ctx context.Context, key, onuID string) (*olt.
 	return info, http.StatusOK, nil
 }
 
+// SuggestMgmtIPs scans full running-config (cached 60s unless forceRefresh) and suggests free management IPs.
+func (m *OLTManager) SuggestMgmtIPs(ctx context.Context, key, cidr, gateway, startIP, endIP string, forceRefresh bool) (*olt.MgmtIPSuggestion, int, error) {
+	cfg, ad, ok := m.getAdapter(key)
+	if !ok {
+		return nil, http.StatusNotFound, fmt.Errorf("olt %q not configured", key)
+	}
+	var scan *olt.MgmtIPScanResult
+	if !forceRefresh {
+		m.mu.RLock()
+		c, hit := m.mgmtScanCache[key]
+		m.mu.RUnlock()
+		if hit && time.Now().Before(c.expiresAt) && c.data != nil {
+			scan = c.data
+		}
+	}
+	if scan == nil {
+		mp, ok := ad.(olt.MgmtIPInventoryProvider)
+		if !ok {
+			return nil, http.StatusNotImplemented, fmt.Errorf("olt %q does not support management IP inventory scanning", key)
+		}
+		var err error
+		scan, err = mp.ScanMgmtIPs(ctx)
+		if err != nil {
+			return nil, http.StatusBadGateway, err
+		}
+		if scan != nil {
+			scan.Key = cfg.Key
+			scan.ReadOnly = true
+			m.mu.Lock()
+			if m.mgmtScanCache == nil {
+				m.mgmtScanCache = make(map[string]cachedMgmtScan)
+			}
+			m.mgmtScanCache[key] = cachedMgmtScan{data: scan, expiresAt: time.Now().Add(oltCacheTTL)}
+			m.mu.Unlock()
+		}
+	}
+	sug, err := zte.SuggestFreeMgmtIPs(scan, cidr, gateway, startIP, endIP, 64)
+	if err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+	sug.Key = cfg.Key
+	sug.ReadOnly = true
+	return sug, http.StatusOK, nil
+}
+
 func (m *OLTManager) PreviewProvision(ctx context.Context, key string, req olt.ProvisionRequest) (*olt.ProvisionPreview, int, error) {
 	_, ad, ok := m.getAdapter(key)
 	if !ok {
@@ -591,6 +651,7 @@ func (m *OLTManager) ApplyProvision(ctx context.Context, key string, req olt.Pro
 	m.mu.Lock()
 	delete(m.sumCache, key)
 	delete(m.onuCache, key)
+	delete(m.mgmtScanCache, key)
 	m.mu.Unlock()
 	return res, http.StatusOK, nil
 }

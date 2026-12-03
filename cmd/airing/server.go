@@ -310,6 +310,22 @@ func newMux(cfg serverConfig) http.Handler {
 		writeJSON(w, http.StatusOK, info)
 	}))
 
+	mux.HandleFunc("GET /olts/{key}/mgmt-ips/suggest", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		q := r.URL.Query()
+		force := q.Get("refresh") == "1"
+		sug, status, err := cfg.OLTs.SuggestMgmtIPs(
+			r.Context(), key,
+			q.Get("cidr"), q.Get("gateway"), q.Get("start_ip"), q.Get("end_ip"),
+			force,
+		)
+		if err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, sug)
+	}))
+
 	// Read-only CLI simulator (Dry-Run Preview; never opens a write session to OLT).
 	mux.HandleFunc("POST /olts/{key}/provision/preview", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("key")

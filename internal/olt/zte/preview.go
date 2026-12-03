@@ -13,12 +13,14 @@ import (
 )
 
 var (
-	reStrictONUID = regexp.MustCompile(`^1/([1-9]|[12][0-9]|30)/([1-9]|1[0-6]):([1-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$`)
-	reStrictSN    = regexp.MustCompile(`^[A-Z0-9]{8,16}$`)
-	reStrictIdent = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
-	reStrictType  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,32}$`)
-	reStrictUser  = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,64}$`)
-	reStrictVList = regexp.MustCompile(`^[0-9,]{1,64}$`)
+	reStrictONUID     = regexp.MustCompile(`^1/([1-9]|[12][0-9]|30)/([1-9]|1[0-6]):([1-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$`)
+	reStrictSN        = regexp.MustCompile(`^[A-Z0-9]{8,16}$`)
+	reStrictIdent     = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	reStrictIPProfile = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,64}$`)
+	reStrictType      = regexp.MustCompile(`^[A-Za-z0-9._-]{1,32}$`)
+	reStrictUser      = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,64}$`)
+	reStrictVList     = regexp.MustCompile(`^[0-9,]{1,64}$`)
+	reMaskACSPass     = regexp.MustCompile(`(tr069-mgmt\s+1\s+acs\s+\S+\s+validate\s+basic\s+username\s+\S+\s+password\s+)\S+`)
 )
 
 func hasForbiddenCLIControl(s string) bool {
@@ -135,9 +137,20 @@ func (a *ZteC320Adapter) PreviewProvision(_ context.Context, req olt.ProvisionRe
 	return &olt.ProvisionPreview{
 		PreviewID:    previewID,
 		ConfirmToken: confirmToken,
-		Commands:     cmds,
+		Commands:     maskProvisionPreviewCommands(cmds, req.UseDefaultACS),
 		ExpiresAt:    exp.Format(time.RFC3339),
 	}, nil
+}
+
+func maskProvisionPreviewCommands(cmds []string, useDefaultACS bool) []string {
+	if !useDefaultACS {
+		return cmds
+	}
+	masked := make([]string, len(cmds))
+	for i, c := range cmds {
+		masked[i] = reMaskACSPass.ReplaceAllString(c, "${1}********")
+	}
+	return masked
 }
 
 func randomHex(nBytes int) string {

@@ -530,3 +530,179 @@ func TestBridgeAndTrunkPortModeOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestProvisionDynamicIPoEManagementAndTR069(t *testing.T) {
+	ad := New(Config{})
+	pri0 := 0
+	pri2 := 2
+
+	// 1. Service-based (Nomojowo pattern: bridge + ETH + IPoE static VLAN 777 + TR-069 pri 0)
+	p1, err := ad.PreviewProvision(context.Background(), olt.ProvisionRequest{
+		Action:          "authorize_bridge",
+		ONUID:           "1/1/10:10",
+		SN:              "CDTC5010B602",
+		Name:            "NOMOJOWO_TEST",
+		VLAN:            205,
+		PortTarget:      "eth",
+		PortMode:        "tag",
+		EthPorts:        "1",
+		UpProfile:       "SMARTOLT-1G-UP",
+		DownProfile:     "SMARTOLT-1G-DOWN",
+		MgmtEnable:      true,
+		MgmtMode:        "service_based",
+		MgmtIPMode:      "static",
+		MgmtVLAN:        777,
+		MgmtUpProfile:   "SMARTOLT-1G-UP",
+		MgmtDownProfile: "SMARTOLT-1G-DOWN",
+		MgmtIP:          "10.3.114.242",
+		MgmtMask:        "255.255.255.0",
+		MgmtIPProfile:   "10.3.114.1/1.1.1.1",
+		MgmtVLANProfile: "vlan777",
+		ACSEnable:       true,
+		TR069VLAN:       777,
+		TR069Pri:        &pri0,
+		ACSURL:          "http://10.69.69.1:14501",
+		ACSUser:         "soltcpe",
+		ACSPass:         "testpass-123",
+	})
+	if err != nil {
+		t.Fatalf("service_based preview err: %v", err)
+	}
+	j1 := strings.Join(p1.Commands, "\n")
+	for _, want := range []string{
+		"tcont 2 name VLAN0777 profile SMARTOLT-1G-UP",
+		"gemport 2 traffic-limit downstream SMARTOLT-1G-DOWN",
+		"service-port 2 vport 2 user-vlan 777 vlan 777",
+		"service VLAN0777 gemport 2 vlan 777",
+		"wan-ip 2 mode static ip-profile 10.3.114.1/1.1.1.1 ip-address 10.3.114.242 mask 255.255.255.0 vlan-profile vlan777 host 2",
+		"tr069-mgmt 1 tag pri 0 vlan 777",
+		"security-mgmt 1 state enable mode forward ingress-type lan protocol web https tr069",
+	} {
+		if !strings.Contains(j1, want) {
+			t.Fatalf("missing %q in service_based CLI:\n%s", want, j1)
+		}
+	}
+	if strings.Contains(j1, "wan-ip 1 service TR069") {
+		t.Fatalf("did not expect wan-ip 1 service TR069 when mgmt_enable=true:\n%s", j1)
+	}
+
+	// 2. Flow-based (ZTE F670L V9.0 + custom non-777 VLAN 775 + PPPoE)
+	p2, err := ad.PreviewProvision(context.Background(), olt.ProvisionRequest{
+		Action:          "authorize_pppoe",
+		ONUID:           "1/2/1:4",
+		SN:              "ZTEGC1234567",
+		Name:            "HUNTAP_F670L",
+		VLAN:            201,
+		PPPoEUser:       "user201",
+		PPPoEPass:       "pppoe-pass",
+		VLANProfile:     "vlan201",
+		UpProfile:       "SMARTOLT-100M-UP",
+		DownProfile:     "SMARTOLT-100M-DOWN",
+		MgmtEnable:      true,
+		MgmtMode:        "flow_based",
+		MgmtIPMode:      "static",
+		MgmtVLAN:        775,
+		MgmtUpProfile:   "SMARTOLT-VOIPMNG-10M",
+		MgmtDownProfile: "SMARTOLT-VOIPMNG-10M",
+		MgmtIP:          "10.3.112.200",
+		MgmtMask:        "255.255.255.0",
+		MgmtGateway:     "10.3.112.1",
+		MgmtDNS1:        "8.8.8.8",
+		MgmtDNS2:        "8.8.4.4",
+		MgmtPri:         &pri2,
+		ACSEnable:       true,
+		TR069VLAN:       775,
+		TR069Pri:        &pri2,
+		ACSURL:          "http://10.69.69.1:14501",
+		ACSUser:         "soltcpe",
+		ACSPass:         "testpass-123",
+	})
+	if err != nil {
+		t.Fatalf("flow_based preview err: %v", err)
+	}
+	j2 := strings.Join(p2.Commands, "\n")
+	for _, want := range []string{
+		"tcont 2 name VLAN0775 profile SMARTOLT-VOIPMNG-10M",
+		"service-port 2 vport 2 user-vlan 775 vlan 775",
+		"flow 2 switch switch_0/1",
+		"flow 2 pri 2 vlan 775",
+		"gemport 2 flow 2",
+		"switchport-bind switch_0/1 iphost 2",
+		"ip-host 2 ip 10.3.112.200 mask 255.255.255.0 gateway 10.3.112.1",
+		"ip-host 2 primary-dns 8.8.8.8 second-dns 8.8.4.4",
+		"vlan-filter iphost 2 pri 2 vlan 775",
+		"tr069-mgmt 1 tag pri 2 vlan 775",
+		"security-mgmt 5 state enable mode forward protocol web https",
+	} {
+		if !strings.Contains(j2, want) {
+			t.Fatalf("missing %q in flow_based CLI:\n%s", want, j2)
+		}
+	}
+	if strings.Contains(j2, "security-mgmt 5 state enable mode forward ingress-type lan") {
+		t.Fatalf("flow_based F670L V9.0 MUST NOT include ingress-type lan on security-mgmt 5:\n%s", j2)
+	}
+
+	// 3. Trunk multi-VLAN (205,206) + custom VLAN 778 DHCP IPoE -> service-port 3
+	p3, err := ad.PreviewProvision(context.Background(), olt.ProvisionRequest{
+		Action:     "authorize_trunk",
+		ONUID:      "1/1/10:33",
+		SN:         "HWTCE1423FB4",
+		Name:       "TRUNK_DHCP_778",
+		VLAN:       205,
+		VLANList:   "205,206",
+		EthPorts:   "1",
+		MgmtEnable: true,
+		MgmtMode:   "service_based",
+		MgmtIPMode: "dhcp",
+		MgmtVLAN:   778,
+	})
+	if err != nil {
+		t.Fatalf("trunk + dhcp mgmt err: %v", err)
+	}
+	j3 := strings.Join(p3.Commands, "\n")
+	if !strings.Contains(j3, "service-port 3 vport 2 user-vlan 778 vlan 778") ||
+		!strings.Contains(j3, "wan-ip 2 mode dhcp vlan-profile vlan778 host 2") {
+		t.Fatalf("unexpected trunk + dhcp mgmt CLI:\n%s", j3)
+	}
+
+	// 4. UseDefaultACS masks server password in preview response while hash stays verifiable
+	t.Setenv("OLT_ACS_URL", "http://10.69.69.1:14501")
+	t.Setenv("OLT_ACS_USER", "soltcpe")
+	t.Setenv("OLT_ACS_PASS", "super-secret-env-pass")
+	p4, err := ad.PreviewProvision(context.Background(), olt.ProvisionRequest{
+		Action:        "authorize_bridge",
+		ONUID:         "1/1/10:34",
+		SN:            "HWTCE1423FB4",
+		Name:          "DEFAULT_ACS",
+		VLAN:          205,
+		PortTarget:    "eth",
+		EthPorts:      "1",
+		MgmtEnable:    true,
+		MgmtMode:      "flow_based",
+		MgmtIPMode:    "dhcp",
+		MgmtVLAN:      777,
+		ACSEnable:     true,
+		UseDefaultACS: true,
+	})
+	if err != nil {
+		t.Fatalf("UseDefaultACS preview err: %v", err)
+	}
+	j4 := strings.Join(p4.Commands, "\n")
+	if strings.Contains(j4, "super-secret-env-pass") {
+		t.Fatalf("plaintext env ACS password leaked in preview response:\n%s", j4)
+	}
+	if !strings.Contains(j4, "password ********") {
+		t.Fatalf("expected masked ACS password in preview response:\n%s", j4)
+	}
+
+	// 5. Validation errors: conflicting VLAN, missing gateway in flow_based static, invalid IP profile
+	for i, bad := range []olt.ProvisionRequest{
+		{Action: "authorize_bridge", ONUID: "1/1/10:35", SN: "HWTCE1423FB4", Name: "BAD1", VLAN: 777, PortTarget: "eth", EthPorts: "1", MgmtEnable: true, MgmtVLAN: 777, MgmtIPMode: "dhcp"},
+		{Action: "authorize_bridge", ONUID: "1/1/10:35", SN: "HWTCE1423FB4", Name: "BAD2", VLAN: 205, PortTarget: "eth", EthPorts: "1", MgmtEnable: true, MgmtMode: "flow_based", MgmtIPMode: "static", MgmtVLAN: 777, MgmtIP: "10.3.114.5"},
+		{Action: "authorize_bridge", ONUID: "1/1/10:35", SN: "HWTCE1423FB4", Name: "BAD3", VLAN: 205, PortTarget: "eth", EthPorts: "1", MgmtEnable: true, MgmtMode: "service_based", MgmtIPMode: "static", MgmtVLAN: 777, MgmtIP: "10.3.114.5", MgmtIPProfile: "bad;reload"},
+	} {
+		if _, err := ad.PreviewProvision(context.Background(), bad); err == nil {
+			t.Fatalf("expected validation error for case %d", i)
+		}
+	}
+}

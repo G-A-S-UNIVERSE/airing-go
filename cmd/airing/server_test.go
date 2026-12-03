@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/G-A-S-UNIVERSE/airing-go/internal/eventbus"
 	"github.com/G-A-S-UNIVERSE/airing-go/internal/olt"
@@ -162,5 +163,41 @@ func TestServer_HealthAndOLTs(t *testing.T) {
 	h2.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "vlan port veip_1 mode hybrid") {
 		t.Fatalf("expected 200 CLI preview, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 11. Capabilities exposes acs_default_configured/url/user without leaking OLT_ACS_PASS
+	t.Setenv("OLT_ACS_URL", "http://10.69.69.1:14501")
+	t.Setenv("OLT_ACS_USER", "soltcpe")
+	t.Setenv("OLT_ACS_PASS", "acs-secret-never-return")
+	req = httptest.NewRequest(http.MethodGet, "/olts/zte-lab/capabilities", nil)
+	req.Header.Set("Authorization", "Bearer api-secret")
+	rec = httptest.NewRecorder()
+	h2.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"acs_default_configured":true`) {
+		t.Fatalf("expected acs_default_configured=true, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "acs-secret-never-return") {
+		t.Fatalf("OLT_ACS_PASS leaked in capabilities response: %s", rec.Body.String())
+	}
+
+	// 12. GET /olts/{key}/mgmt-ips/suggest computes free IPs from cached scan
+	mgr.mu.Lock()
+	mgr.mgmtScanCache["zte-lab"] = cachedMgmtScan{
+		data: &olt.MgmtIPScanResult{
+			Key: "zte-lab",
+			UsedIPs: []olt.UsedMgmtIP{
+				{IP: "10.3.114.2", ONUID: "1/1/1:1", Mode: "flow_based", VLAN: 777},
+			},
+			ReadOnly: true,
+		},
+		expiresAt: time.Now().Add(time.Minute),
+	}
+	mgr.mu.Unlock()
+	req = httptest.NewRequest(http.MethodGet, "/olts/zte-lab/mgmt-ips/suggest?cidr=10.3.114.0%2F24&gateway=10.3.114.1", nil)
+	req.Header.Set("Authorization", "Bearer api-secret")
+	rec = httptest.NewRecorder()
+	h2.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"suggested_ip":"10.3.114.3"`) {
+		t.Fatalf("expected suggested_ip=10.3.114.3, got %d: %s", rec.Code, rec.Body.String())
 	}
 }

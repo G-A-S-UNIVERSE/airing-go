@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -101,7 +102,36 @@ func commandsSHA256(cmds []string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func resolveACSRequest(req olt.ProvisionRequest) olt.ProvisionRequest {
+	envURL := strings.TrimSpace(os.Getenv("OLT_ACS_URL"))
+	envUser := strings.TrimSpace(os.Getenv("OLT_ACS_USER"))
+	envPass := strings.TrimSpace(os.Getenv("OLT_ACS_PASS"))
+	if req.UseDefaultACS {
+		if strings.TrimSpace(req.ACSURL) == "" {
+			req.ACSURL = envURL
+		}
+		if strings.TrimSpace(req.ACSUser) == "" {
+			req.ACSUser = envUser
+		}
+		if strings.TrimSpace(req.ACSPass) == "" {
+			req.ACSPass = envPass
+		}
+		return req
+	}
+	if strings.TrimSpace(req.ACSURL) == "" && envURL != "" {
+		req.ACSURL = envURL
+	}
+	if strings.TrimSpace(req.ACSUser) == "" && envUser != "" {
+		req.ACSUser = envUser
+	}
+	if strings.TrimSpace(req.ACSPass) == "" && envPass != "" {
+		req.ACSPass = envPass
+	}
+	return req
+}
+
 func validateACSBlock(req olt.ProvisionRequest) ([]string, error) {
+	req = resolveACSRequest(req)
 	rawURL := strings.TrimSpace(req.ACSURL)
 	if hasForbiddenCLIControl(rawURL) || strings.ContainsAny(rawURL, " \t") {
 		return nil, fmt.Errorf("zte_c320: invalid acs_url")
@@ -120,10 +150,23 @@ func validateACSBlock(req olt.ProvisionRequest) ([]string, error) {
 	}
 	trVLAN := req.TR069VLAN
 	if trVLAN == 0 {
-		trVLAN = req.VLAN
+		if req.MgmtEnable && req.MgmtVLAN > 0 {
+			trVLAN = req.MgmtVLAN
+		} else {
+			trVLAN = req.VLAN
+		}
 	}
 	if trVLAN < 1 || trVLAN > 4094 {
 		return nil, fmt.Errorf("zte_c320: invalid tr069_vlan %d", req.TR069VLAN)
+	}
+	trPri := 0
+	if req.TR069Pri != nil {
+		if *req.TR069Pri < 0 || *req.TR069Pri > 7 {
+			return nil, fmt.Errorf("zte_c320: invalid tr069_pri %d (expected 0..7)", *req.TR069Pri)
+		}
+		trPri = *req.TR069Pri
+	} else if req.MgmtEnable && strings.EqualFold(strings.TrimSpace(req.MgmtMode), "flow_based") {
+		trPri = 2
 	}
 
 	brand := strings.ToLower(strings.TrimSpace(req.ONTBrand))
@@ -133,7 +176,9 @@ func validateACSBlock(req olt.ProvisionRequest) ([]string, error) {
 	var out []string
 	switch brand {
 	case "zte":
-		out = append(out, "  wan-ip 1 service TR069")
+		if !req.MgmtEnable {
+			out = append(out, "  wan-ip 1 service TR069")
+		}
 	case "fiberhome":
 		vlist := strings.TrimSpace(req.VLANList)
 		if vlist == "" {
@@ -154,7 +199,207 @@ func validateACSBlock(req olt.ProvisionRequest) ([]string, error) {
 		"  tr069-mgmt 1 state unlock",
 		fmt.Sprintf("  tr069-mgmt 1 acs %s validate basic username %s password %s", rawURL, acsUser, acsPass),
 	)
+	if req.TR069VLAN > 0 || req.MgmtEnable || req.TR069Pri != nil {
+		out = append(out, fmt.Sprintf("  tr069-mgmt 1 tag pri %d vlan %d", trPri, trVLAN))
+	}
 	return out, nil
+}
+
+func parseStrictIPv4(label, raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if hasForbiddenCLIControl(s) {
+		return "", fmt.Errorf("zte_c320: forbidden control char in %s", label)
+	}
+	ip := net.ParseIP(s).To4()
+	if ip == nil {
+		return "", fmt.Errorf("zte_c320: invalid %s %q (expected IPv4)", label, raw)
+	}
+	return ip.String(), nil
+}
+
+func parseStrictIPv4Mask(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "255.255.255.0", nil
+	}
+	norm, err := parseStrictIPv4("mgmt_mask", s)
+	if err != nil {
+		return "", err
+	}
+	ip := net.ParseIP(norm).To4()
+	ones, bits := net.IPv4Mask(ip[0], ip[1], ip[2], ip[3]).Size()
+	if bits != 32 || ones < 16 || ones > 30 {
+		return "", fmt.Errorf("zte_c320: invalid mgmt_mask %q (expected contiguous /16../30 netmask)", raw)
+	}
+	return norm, nil
+}
+
+func buildMgmtChannelCommands(req olt.ProvisionRequest, primaryVLANs []int, defaultUp, defaultDown string) (onuIfCmds, mngCmds []string, err error) {
+	if !req.MgmtEnable {
+		return nil, nil, nil
+	}
+	if req.MgmtVLAN < 1 || req.MgmtVLAN > 4094 {
+		return nil, nil, fmt.Errorf("zte_c320: invalid mgmt_vlan %d (expected 1..4094)", req.MgmtVLAN)
+	}
+	for _, pv := range primaryVLANs {
+		if pv == req.MgmtVLAN {
+			return nil, nil, fmt.Errorf("zte_c320: mgmt_vlan %d conflicts with primary service VLAN", req.MgmtVLAN)
+		}
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(req.MgmtMode))
+	if mode == "" {
+		mode = "service_based"
+	}
+	if mode != "service_based" && mode != "flow_based" {
+		return nil, nil, fmt.Errorf("zte_c320: invalid mgmt_mode %q (expected service_based or flow_based)", req.MgmtMode)
+	}
+
+	ipMode := strings.ToLower(strings.TrimSpace(req.MgmtIPMode))
+	if ipMode == "" {
+		ipMode = "static"
+	}
+	if ipMode != "static" && ipMode != "dhcp" {
+		return nil, nil, fmt.Errorf("zte_c320: invalid mgmt_ip_mode %q (expected static or dhcp)", req.MgmtIPMode)
+	}
+
+	mgmtUp := strings.TrimSpace(req.MgmtUpProfile)
+	if mgmtUp == "" {
+		mgmtUp = defaultUp
+	}
+	if hasForbiddenCLIControl(mgmtUp) || !reStrictIdent.MatchString(mgmtUp) {
+		return nil, nil, fmt.Errorf("zte_c320: invalid mgmt_up_profile %q", req.MgmtUpProfile)
+	}
+
+	mgmtDown := strings.TrimSpace(req.MgmtDownProfile)
+	if mgmtDown == "" {
+		mgmtDown = defaultDown
+	}
+	if hasForbiddenCLIControl(mgmtDown) || !reStrictIdent.MatchString(mgmtDown) {
+		return nil, nil, fmt.Errorf("zte_c320: invalid mgmt_down_profile %q", req.MgmtDownProfile)
+	}
+
+	svcName := fmt.Sprintf("VLAN%04d", req.MgmtVLAN)
+	spIdx := len(primaryVLANs) + 1
+	if spIdx < 2 {
+		spIdx = 2
+	}
+	onuIfCmds = []string{
+		fmt.Sprintf("  tcont 2 name %s profile %s", svcName, mgmtUp),
+		"  gemport 2 tcont 2",
+		fmt.Sprintf("  gemport 2 traffic-limit downstream %s", mgmtDown),
+		fmt.Sprintf("  service-port %d vport 2 user-vlan %d vlan %d", spIdx, req.MgmtVLAN, req.MgmtVLAN),
+	}
+
+	remoteOn := true
+	if req.MgmtRemoteAccess != nil {
+		remoteOn = *req.MgmtRemoteAccess
+	}
+
+	switch mode {
+	case "service_based":
+		vlanProf := strings.TrimSpace(req.MgmtVLANProfile)
+		if vlanProf == "" {
+			vlanProf = fmt.Sprintf("vlan%d", req.MgmtVLAN)
+		}
+		if hasForbiddenCLIControl(vlanProf) || !reStrictIdent.MatchString(vlanProf) {
+			return nil, nil, fmt.Errorf("zte_c320: invalid mgmt_vlan_profile %q", req.MgmtVLANProfile)
+		}
+		mngCmds = append(mngCmds, fmt.Sprintf("  service %s gemport 2 vlan %d", svcName, req.MgmtVLAN))
+		if ipMode == "static" {
+			ipAddr, ierr := parseStrictIPv4("mgmt_ip", req.MgmtIP)
+			if ierr != nil {
+				return nil, nil, ierr
+			}
+			mask, merr := parseStrictIPv4Mask(req.MgmtMask)
+			if merr != nil {
+				return nil, nil, merr
+			}
+			ipProf := strings.TrimSpace(req.MgmtIPProfile)
+			if ipProf == "" || hasForbiddenCLIControl(ipProf) || !reStrictIPProfile.MatchString(ipProf) {
+				return nil, nil, fmt.Errorf("zte_c320: invalid mgmt_ip_profile %q (required for static service_based)", req.MgmtIPProfile)
+			}
+			mngCmds = append(mngCmds,
+				fmt.Sprintf("  wan-ip 2 mode static ip-profile %s ip-address %s mask %s vlan-profile %s host 2", ipProf, ipAddr, mask, vlanProf),
+				"  wan-ip 2 ping-response enable traceroute-response enable",
+			)
+		} else {
+			mngCmds = append(mngCmds,
+				fmt.Sprintf("  wan-ip 2 mode dhcp vlan-profile %s host 2", vlanProf),
+				"  wan-ip 2 ping-response enable traceroute-response enable",
+			)
+		}
+		if remoteOn {
+			if req.ACSEnable {
+				mngCmds = append(mngCmds, "  security-mgmt 1 state enable mode forward ingress-type lan protocol web https tr069")
+			} else {
+				mngCmds = append(mngCmds, "  security-mgmt 1 state enable mode forward ingress-type lan protocol web https")
+			}
+		}
+
+	case "flow_based":
+		pri := 2
+		if req.MgmtPri != nil {
+			if *req.MgmtPri < 0 || *req.MgmtPri > 7 {
+				return nil, nil, fmt.Errorf("zte_c320: invalid mgmt_pri %d (expected 0..7)", *req.MgmtPri)
+			}
+			pri = *req.MgmtPri
+		}
+		mngCmds = append(mngCmds,
+			"  flow 2 switch switch_0/1",
+			"  flow mode 2 tag-filter vlan-filter untag-filter discard",
+			fmt.Sprintf("  flow 2 pri %d vlan %d", pri, req.MgmtVLAN),
+			"  gemport 2 flow 2",
+			"  switchport-bind switch_0/1 iphost 2",
+		)
+		if ipMode == "static" {
+			ipAddr, ierr := parseStrictIPv4("mgmt_ip", req.MgmtIP)
+			if ierr != nil {
+				return nil, nil, ierr
+			}
+			mask, merr := parseStrictIPv4Mask(req.MgmtMask)
+			if merr != nil {
+				return nil, nil, merr
+			}
+			gw, gerr := parseStrictIPv4("mgmt_gateway", req.MgmtGateway)
+			if gerr != nil {
+				return nil, nil, gerr
+			}
+			mngCmds = append(mngCmds, fmt.Sprintf("  ip-host 2 ip %s mask %s gateway %s", ipAddr, mask, gw))
+			d1Raw := strings.TrimSpace(req.MgmtDNS1)
+			d2Raw := strings.TrimSpace(req.MgmtDNS2)
+			if d1Raw == "" && d2Raw != "" {
+				return nil, nil, fmt.Errorf("zte_c320: mgmt_dns1 is required when mgmt_dns2 is specified")
+			}
+			if d1Raw != "" {
+				d1, derr1 := parseStrictIPv4("mgmt_dns1", d1Raw)
+				if derr1 != nil {
+					return nil, nil, derr1
+				}
+				if d2Raw != "" {
+					d2, derr2 := parseStrictIPv4("mgmt_dns2", d2Raw)
+					if derr2 != nil {
+						return nil, nil, derr2
+					}
+					mngCmds = append(mngCmds, fmt.Sprintf("  ip-host 2 primary-dns %s second-dns %s", d1, d2))
+				} else {
+					mngCmds = append(mngCmds, fmt.Sprintf("  ip-host 2 primary-dns %s", d1))
+				}
+			}
+		} else {
+			mngCmds = append(mngCmds, "  ip-host 2 dhcp-enable true ping-response true traceroute-response true")
+		}
+		mngCmds = append(mngCmds,
+			"  vlan-filter-mode iphost 2 tag-filter vlan-filter untag-filter discard",
+			fmt.Sprintf("  vlan-filter iphost 2 pri %d vlan %d", pri, req.MgmtVLAN),
+		)
+		if remoteOn {
+			// ZTE F670L V9.0 drops remote HTTP/HTTPS on VLAN management if `ingress-type lan` is added here.
+			mngCmds = append(mngCmds, "  security-mgmt 5 state enable mode forward protocol web https")
+		}
+	}
+
+	return onuIfCmds, mngCmds, nil
 }
 
 func renderProvisionCommands(req olt.ProvisionRequest) (action, onuID string, cmds []string, destructive, requireExistingBackup bool, err error) {
@@ -184,6 +429,7 @@ func renderProvisionCommands(req olt.ProvisionRequest) (action, onuID string, cm
 			}
 		}
 
+		var mgmtMngCmds []string
 		switch action {
 		case "authorize_bridge":
 			rawTarget := strings.ToLower(strings.TrimSpace(req.PortTarget))
@@ -230,6 +476,11 @@ func renderProvisionCommands(req olt.ProvisionRequest) (action, onuID string, cm
 					return "", "", nil, false, false, verr
 				}
 			}
+			var mgmtIfCmds []string
+			mgmtIfCmds, mgmtMngCmds, err = buildMgmtChannelCommands(req, vlans, upProf, downProf)
+			if err != nil {
+				return "", "", nil, false, false, err
+			}
 
 			cmds = append(cmds,
 				fmt.Sprintf("  tcont 1 name HSI profile %s", upProf),
@@ -239,6 +490,7 @@ func renderProvisionCommands(req olt.ProvisionRequest) (action, onuID string, cm
 			for i, tv := range vlans {
 				cmds = append(cmds, fmt.Sprintf("  service-port %d vport 1 user-vlan %d vlan %d", i+1, tv, tv))
 			}
+			cmds = append(cmds, mgmtIfCmds...)
 			cmds = append(cmds,
 				"exit",
 				fmt.Sprintf("pon-onu-mng gpon-onu_%s", onuID),
@@ -267,11 +519,19 @@ func renderProvisionCommands(req olt.ProvisionRequest) (action, onuID string, cm
 			if hasForbiddenCLIControl(vlanProf) || !reStrictIdent.MatchString(vlanProf) {
 				return "", "", nil, false, false, fmt.Errorf("zte_c320: invalid vlan_profile %q", req.VLANProfile)
 			}
+			var mgmtIfCmds []string
+			mgmtIfCmds, mgmtMngCmds, err = buildMgmtChannelCommands(req, []int{req.VLAN}, upProf, downProf)
+			if err != nil {
+				return "", "", nil, false, false, err
+			}
 			cmds = append(cmds,
 				fmt.Sprintf("  tcont 1 name PPPoE profile %s", upProf),
 				"  gemport 1 name INTERNET tcont 1",
 				fmt.Sprintf("  gemport 1 traffic-limit downstream %s", downProf),
 				fmt.Sprintf("  service-port 1 vport 1 user-vlan %d vlan %d", req.VLAN, req.VLAN),
+			)
+			cmds = append(cmds, mgmtIfCmds...)
+			cmds = append(cmds,
 				"exit",
 				fmt.Sprintf("pon-onu-mng gpon-onu_%s", onuID),
 				fmt.Sprintf("  service PPPoE gemport 1 vlan %d", req.VLAN),
@@ -303,6 +563,11 @@ func renderProvisionCommands(req olt.ProvisionRequest) (action, onuID string, cm
 			if verr != nil {
 				return "", "", nil, false, false, verr
 			}
+			var mgmtIfCmds []string
+			mgmtIfCmds, mgmtMngCmds, err = buildMgmtChannelCommands(req, trunkVLANs, upProf, downProf)
+			if err != nil {
+				return "", "", nil, false, false, err
+			}
 			cmds = append(cmds,
 				fmt.Sprintf("  tcont 1 name TRUNK profile %s", upProf),
 				"  gemport 1 name G1 tcont 1",
@@ -311,6 +576,7 @@ func renderProvisionCommands(req olt.ProvisionRequest) (action, onuID string, cm
 			for i, tv := range trunkVLANs {
 				cmds = append(cmds, fmt.Sprintf("  service-port %d vport 1 user-vlan %d vlan %d", i+1, tv, tv))
 			}
+			cmds = append(cmds, mgmtIfCmds...)
 			cmds = append(cmds,
 				"exit",
 				fmt.Sprintf("pon-onu-mng gpon-onu_%s", onuID),
@@ -319,6 +585,9 @@ func renderProvisionCommands(req olt.ProvisionRequest) (action, onuID string, cm
 				cmds = append(cmds, fmt.Sprintf("  service SVC%d gemport 1 vlan %d", i+1, tv))
 			}
 			cmds = appendZTEPortVLANCommands(cmds, "eth", mode, req.VLAN, vlist, ports)
+		}
+		if len(mgmtMngCmds) > 0 {
+			cmds = append(cmds, mgmtMngCmds...)
 		}
 		if len(acsCmds) > 0 {
 			cmds = append(cmds, acsCmds...)

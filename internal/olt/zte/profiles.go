@@ -14,24 +14,63 @@ var (
 	reCardTempLine    = regexp.MustCompile(`^\s*\d+\s+\d+\s+(\d+)\s+\S+.*?(-?\d+)\s*(?:C|°C)?\s*$`)
 )
 
-// ListProfiles fetches TCONT, Traffic, VLAN profiles, and supported ONU types in one read-only Telnet session.
+// ListProfiles fetches TCONT, Traffic, VLAN, IP profiles, and supported ONU types in one read-only Telnet session.
 func (a *ZteC320Adapter) ListProfiles(ctx context.Context) (*olt.OLTProfiles, error) {
 	cmds := []string{
 		"show gpon profile tcont",
 		"show gpon profile traffic",
 		"show gpon onu profile vlan",
 		"show onu-type gpon",
+		"show gpon onu profile ip",
 	}
 	outputs, err := a.execReadOnly(ctx, cmds)
 	if err != nil {
 		return nil, err
 	}
 	return &olt.OLTProfiles{
-		Tconts:   ParseProfileNames(outputs[cmds[0]]),
-		Traffics: ParseProfileNames(outputs[cmds[1]]),
-		VLANs:    ParseVLANProfiles(outputs[cmds[2]]),
-		ONUTypes: ParseONUTypes(outputs[cmds[3]]),
+		Tconts:     ParseProfileNames(outputs[cmds[0]]),
+		Traffics:   ParseProfileNames(outputs[cmds[1]]),
+		VLANs:      ParseVLANProfiles(outputs[cmds[2]]),
+		ONUTypes:   ParseONUTypes(outputs[cmds[3]]),
+		IPProfiles: ParseIPProfiles(outputs[cmds[4]]),
 	}, nil
+}
+
+// ParseIPProfiles parses `show gpon onu profile ip` output across ZTE C3xx firmware variants.
+func ParseIPProfiles(raw string) []string {
+	out := make([]string, 0)
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "-") || strings.HasPrefix(trimmed, "%") {
+			continue
+		}
+		if m := reProfileNameLine.FindStringSubmatch(trimmed); m != nil {
+			name := strings.TrimSpace(m[1])
+			if name != "" && !seen[name] {
+				seen[name] = true
+				out = append(out, name)
+			}
+			continue
+		}
+		fields := strings.Fields(trimmed)
+		if len(fields) >= 4 && strings.EqualFold(fields[0], "onu") && strings.EqualFold(fields[1], "profile") && strings.EqualFold(fields[2], "ip") {
+			name := strings.TrimSpace(fields[3])
+			if name != "" && !seen[name] {
+				seen[name] = true
+				out = append(out, name)
+			}
+			continue
+		}
+		if len(fields) >= 2 && strings.EqualFold(fields[0], "name") {
+			name := strings.TrimSpace(fields[len(fields)-1])
+			if name != "" && !seen[name] {
+				seen[name] = true
+				out = append(out, name)
+			}
+		}
+	}
+	return out
 }
 
 // ParseProfileNames parses `show gpon profile tcont` or `show gpon profile traffic` output.
