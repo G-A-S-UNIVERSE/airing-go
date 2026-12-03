@@ -31,7 +31,10 @@ func TestWriteGateRoutesBlockedWhenDisabledAndRequireConfirmTokenWhenEnabled(t *
 		{http.MethodPost, "/olts/zte-lab/onu/replace-sn", `{}`},
 		{http.MethodPatch, "/olts/zte-lab/onu/service", `{}`},
 		{http.MethodPost, "/olts/zte-lab/onu/port-state", `{}`},
+		{http.MethodPost, "/olts/zte-lab/onu/admin-state", `{}`},
 		{http.MethodPost, "/olts/zte-lab/onu/reboot", `{}`},
+		{http.MethodPost, "/olts/zte-lab/onu/factory-reset", `{}`},
+		{http.MethodPost, "/olts/zte-lab/save-flash", `{}`},
 		{http.MethodDelete, "/olts/zte-lab/onu?onu_id=1/1/1:1", ``},
 		{http.MethodPost, "/olts/zte-lab/reboot/1-1-1", ``},
 	}
@@ -78,5 +81,18 @@ func TestWriteGateRoutesBlockedWhenDisabledAndRequireConfirmTokenWhenEnabled(t *
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("RW missing token %s %s expected 400 BadRequest, got %d: %s", tc.method, tc.path, rec.Code, rec.Body.String())
 		}
+	}
+
+	// Capabilities endpoint reflects runtime flags
+	capReq := httptest.NewRequest(http.MethodGet, "/olts/zte-lab/capabilities", nil)
+	capReq.Header.Set("Authorization", "Bearer api-secret")
+	capRec := httptest.NewRecorder()
+	hRW.ServeHTTP(capRec, capReq)
+	if capRec.Code != http.StatusOK {
+		t.Fatalf("GET capabilities expected 200, got %d: %s", capRec.Code, capRec.Body.String())
+	}
+	var caps map[string]any
+	if err := json.Unmarshal(capRec.Body.Bytes(), &caps); err != nil || caps["write_enabled"] != true || caps["destructive_write_enabled"] != false {
+		t.Fatalf("unexpected capabilities payload: %s (err=%v)", capRec.Body.String(), err)
 	}
 }

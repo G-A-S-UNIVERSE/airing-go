@@ -44,9 +44,14 @@ func TestProvisionAllActionsAndTR069Preview(t *testing.T) {
 
 	for _, tc := range []olt.ProvisionRequest{
 		{Action: "update_service", ONUID: "1/2/6:52", Name: "UPD", VLAN: 200, UpProfile: "UP-50M", DownProfile: "DOWN-50M"},
+		{Action: "authorize_trunk", ONUID: "1/2/6:53", SN: "RTEGC000002B", Name: "TRUNK_1", VLAN: 205, EthPort: 1, DownProfile: "DOWN-50M"},
+		{Action: "authorize_trunk", ONUID: "1/2/6:54", SN: "RTEGC000003C", Name: "TRUNK_N", VLAN: 205, VLANList: "205,777,888", EthPort: 1, DownProfile: "DOWN-100M"},
 		{Action: "replace_sn", ONUID: "1/2/6:52", SN: "RTEGC0000099"},
 		{Action: "port_state", ONUID: "1/2/6:52", EthPort: 1, PortState: "lock"},
+		{Action: "onu_admin", ONUID: "1/2/6:52", AdminState: "disable"},
+		{Action: "onu_admin", ONUID: "1/2/6:52", AdminState: "enable"},
 		{Action: "reboot", ONUID: "1/2/6:52"},
+		{Action: "save_flash"},
 		{Action: "unprovision", ONUID: "1/2/6:52", SN: "RTEGC000001A", ConfirmSN: "rtegc000001a"},
 		{Action: "factory_reset", ONUID: "1/2/6:52", SN: "RTEGC000001A", ConfirmSN: "RTEGC000001A"},
 	} {
@@ -191,7 +196,7 @@ func (s *mockWriteTelnetServer) handleConn(conn net.Conn) {
 			_, _ = conn.Write([]byte(modePrompt + "\r\n"))
 		case cmd == "terminal length 0":
 			_, _ = conn.Write([]byte(modePrompt + "\r\n"))
-		case strings.HasPrefix(cmd, "show run interface") || strings.HasPrefix(cmd, "show pon-onu-mng running-config"):
+		case strings.HasPrefix(cmd, "show running-config interface") || strings.HasPrefix(cmd, "show onu running config"):
 			if s.failBackupOn {
 				return // drop connection to simulate backup failure
 			}
@@ -315,4 +320,37 @@ func TestApplyProvisionMockTelnetFlows(t *testing.T) {
 		}
 	}
 	srvFail.mu.Unlock()
+
+	// 4. Wave 1 save_flash runs standalone 'write' without onu_id or backup commands
+	sfPrev, err := ad.PreviewProvision(context.Background(), olt.ProvisionRequest{Action: "save_flash"})
+	if err != nil {
+		t.Fatalf("save_flash preview err: %v", err)
+	}
+	if len(sfPrev.Commands) != 1 || sfPrev.Commands[0] != "write" {
+		t.Fatalf("expected save_flash commands ['write'], got %v", sfPrev.Commands)
+	}
+	sfRes, err := ad.ApplyProvision(context.Background(), olt.ProvisionRequest{Action: "save_flash"}, sfPrev.ConfirmToken)
+	if err != nil || !sfRes.OK {
+		t.Fatalf("save_flash apply failed: res=%+v err=%v", sfRes, err)
+	}
+
+	// 5. Trunk preview carries downstream traffic-limit and multi-VLAN service ports
+	trPrev, err := ad.PreviewProvision(context.Background(), olt.ProvisionRequest{
+		Action:      "authorize_trunk",
+		ONUID:       "1/1/10:128",
+		SN:          "HWTCE1423FB4",
+		Name:        "TRUNK_LAB",
+		VLAN:        205,
+		VLANList:    "205,777,888",
+		EthPort:     1,
+		DownProfile: "DOWN-100M",
+	})
+	if err != nil {
+		t.Fatalf("trunk preview err: %v", err)
+	}
+	trJoined := strings.Join(trPrev.Commands, "\n")
+	if !strings.Contains(trJoined, "gemport 1 traffic-limit downstream DOWN-100M") ||
+		!strings.Contains(trJoined, "service-port 3 vport 1 user-vlan 888 vlan 888") {
+		t.Fatalf("unexpected trunk CLI commands:\n%s", trJoined)
+	}
 }

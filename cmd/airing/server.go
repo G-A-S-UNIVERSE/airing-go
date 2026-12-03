@@ -393,11 +393,24 @@ func newMux(cfg serverConfig) http.Handler {
 			writeJSON(w, http.StatusOK, res)
 		})
 	}
+	mux.HandleFunc("GET /olts/{key}/capabilities", requireBearer(cfg.APIToken, func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		caps, status, err := cfg.OLTs.Capabilities(key)
+		if err != nil {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, caps)
+	}))
+
 	mux.HandleFunc("POST /olts/{key}/provision/apply", handleGatedWrite(""))
 	mux.HandleFunc("POST /olts/{key}/onu/replace-sn", handleGatedWrite("replace_sn"))
 	mux.HandleFunc("PATCH /olts/{key}/onu/service", handleGatedWrite("update_service"))
 	mux.HandleFunc("POST /olts/{key}/onu/port-state", handleGatedWrite("port_state"))
+	mux.HandleFunc("POST /olts/{key}/onu/admin-state", handleGatedWrite("onu_admin"))
 	mux.HandleFunc("POST /olts/{key}/onu/reboot", handleGatedWrite("reboot"))
+	mux.HandleFunc("POST /olts/{key}/onu/factory-reset", handleGatedWrite("factory_reset"))
+	mux.HandleFunc("POST /olts/{key}/save-flash", handleGatedWrite("save_flash"))
 	mux.HandleFunc("DELETE /olts/{key}/onu", handleGatedWrite("unprovision"))
 	// Legacy reboot route gated identically to close unconfirmed bypass.
 	mux.HandleFunc("POST /olts/{key}/reboot/{onuID}", handleGatedWrite("reboot"))

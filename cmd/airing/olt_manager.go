@@ -180,7 +180,7 @@ func (m *OLTManager) ListSummaries() []oltSummary {
 				Vendor:     u.Vendor,
 				Connected:  true,
 				Configured: true,
-				ReadOnly:   true,
+				ReadOnly:   !m.writeEnabled,
 			})
 		}
 		m.mu.RUnlock()
@@ -191,6 +191,32 @@ func (m *OLTManager) ListSummaries() []oltSummary {
 		out = append(out, oltSummary{Key: k, Vendor: k, Connected: false, Configured: false, ReadOnly: true})
 	}
 	return out
+}
+
+func (m *OLTManager) Capabilities(key string) (map[string]any, int, error) {
+	cfg, _, ok := m.getAdapter(key)
+	if !ok {
+		return nil, http.StatusNotFound, fmt.Errorf("olt %q not configured", key)
+	}
+	return map[string]any{
+		"olt_key":                   key,
+		"vendor":                    cfg.Vendor,
+		"write_enabled":             m.writeEnabled,
+		"destructive_write_enabled": m.destructiveWriteEnabled,
+		"actions": []string{
+			"authorize_bridge",
+			"authorize_pppoe",
+			"authorize_trunk",
+			"replace_sn",
+			"update_service",
+			"port_state",
+			"onu_admin",
+			"reboot",
+			"save_flash",
+			"unprovision",
+			"factory_reset",
+		},
+	}, http.StatusOK, nil
 }
 
 func (m *OLTManager) getAdapter(key string) (ConfiguredOLT, olt.BaseOLTAdapter, bool) {

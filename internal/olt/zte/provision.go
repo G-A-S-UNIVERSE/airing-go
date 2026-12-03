@@ -210,7 +210,7 @@ func renderProvisionCommands(req olt.ProvisionRequest) (action, onuID string, cm
 			}
 			vlanProf := strings.TrimSpace(req.VLANProfile)
 			if vlanProf == "" {
-				vlanProf = fmt.Sprintf("VLAN-%d", req.VLAN)
+				vlanProf = fmt.Sprintf("vlan%d", req.VLAN)
 			}
 			if hasForbiddenCLIControl(vlanProf) || !reStrictIdent.MatchString(vlanProf) {
 				return "", "", nil, false, false, fmt.Errorf("zte_c320: invalid vlan_profile %q", req.VLANProfile)
@@ -232,26 +232,29 @@ func renderProvisionCommands(req olt.ProvisionRequest) (action, onuID string, cm
 			if ethPort < 1 || ethPort > 8 {
 				return "", "", nil, false, false, fmt.Errorf("zte_c320: invalid eth_port %d (expected 1..8)", req.EthPort)
 			}
-			vlan2 := req.VLAN2
-			if vlan2 < 1 || vlan2 > 4094 {
+			if req.VLAN2 != 0 && (req.VLAN2 < 1 || req.VLAN2 > 4094) {
 				return "", "", nil, false, false, fmt.Errorf("zte_c320: invalid vlan_2 %d (expected 1..4094)", req.VLAN2)
 			}
-			vlist := strings.TrimSpace(req.VLANList)
-			if vlist == "" {
-				vlist = fmt.Sprintf("%d,%d", req.VLAN, vlan2)
-			}
-			if hasForbiddenCLIControl(vlist) || !reStrictVList.MatchString(vlist) {
-				return "", "", nil, false, false, fmt.Errorf("zte_c320: invalid vlan_list %q", req.VLANList)
+			trunkVLANs, vlist, verr := parseTrunkVLANs(req.VLAN, req.VLAN2, req.VLANList)
+			if verr != nil {
+				return "", "", nil, false, false, verr
 			}
 			cmds = append(cmds,
 				fmt.Sprintf("  tcont 1 name TRUNK profile %s", upProf),
 				"  gemport 1 name G1 tcont 1",
-				fmt.Sprintf("  service-port 1 vport 1 user-vlan %d vlan %d", req.VLAN, req.VLAN),
-				fmt.Sprintf("  service-port 2 vport 1 user-vlan %d vlan %d", vlan2, vlan2),
+				fmt.Sprintf("  gemport 1 traffic-limit downstream %s", downProf),
+			)
+			for i, tv := range trunkVLANs {
+				cmds = append(cmds, fmt.Sprintf("  service-port %d vport 1 user-vlan %d vlan %d", i+1, tv, tv))
+			}
+			cmds = append(cmds,
 				"exit",
 				fmt.Sprintf("pon-onu-mng gpon-onu_%s", onuID),
-				fmt.Sprintf("  service SVC1 gemport 1 vlan %d", req.VLAN),
-				fmt.Sprintf("  service SVC2 gemport 1 vlan %d", vlan2),
+			)
+			for i, tv := range trunkVLANs {
+				cmds = append(cmds, fmt.Sprintf("  service SVC%d gemport 1 vlan %d", i+1, tv))
+			}
+			cmds = append(cmds,
 				fmt.Sprintf("  vlan port eth_0/%d mode hybrid def-vlan %d", ethPort, req.VLAN),
 				fmt.Sprintf("  vlan port eth_0/%d vlan %s", ethPort, vlist),
 			)
@@ -340,6 +343,38 @@ func renderProvisionCommands(req olt.ProvisionRequest) (action, onuID string, cm
 			"exit",
 		}
 
+	case "onu_admin":
+		requireExistingBackup = true
+		_, _, onuID, err = validateONUIDStrict(req.ONUID)
+		if err != nil {
+			return "", "", nil, false, true, err
+		}
+		rawState := strings.ToLower(strings.TrimSpace(req.AdminState))
+		if rawState == "" {
+			rawState = strings.ToLower(strings.TrimSpace(req.PortState))
+		}
+		var adminCmd string
+		switch rawState {
+		case "enable", "unlock", "up", "no shutdown", "no_shutdown":
+			adminCmd = "  no shutdown"
+		case "disable", "lock", "down", "shutdown":
+			adminCmd = "  shutdown"
+		default:
+			return "", "", nil, false, true, fmt.Errorf("zte_c320: invalid admin_state %q (expected enable or disable)", req.AdminState)
+		}
+		cmds = []string{
+			"configure terminal",
+			fmt.Sprintf("interface gpon-onu_%s", onuID),
+			adminCmd,
+			"exit",
+		}
+
+	case "save_flash":
+		destructive = false
+		requireExistingBackup = false
+		onuID = ""
+		cmds = []string{"write"}
+
 	case "reboot":
 		requireExistingBackup = true
 		_, _, onuID, err = validateONUIDStrict(req.ONUID)
@@ -402,14 +437,63 @@ func renderProvisionCommands(req olt.ProvisionRequest) (action, onuID string, cm
 		return "", "", nil, false, false, fmt.Errorf("zte_c320: unsupported provision action %q", req.Action)
 	}
 
-	cmds = append(cmds, "end")
-	if req.SaveFlash {
-		cmds = append(cmds, "write")
+	if action != "save_flash" {
+		cmds = append(cmds, "end")
+		if req.SaveFlash {
+			cmds = append(cmds, "write")
+		}
 	}
 	if err := ValidateWriteCommands(cmds); err != nil {
 		return "", "", nil, destructive, requireExistingBackup, err
 	}
 	return action, onuID, cmds, destructive, requireExistingBackup, nil
+}
+
+func parseTrunkVLANs(primary, secondary int, rawList string) ([]int, string, error) {
+	trimmed := strings.TrimSpace(rawList)
+	var candidate []int
+	if trimmed != "" {
+		if hasForbiddenCLIControl(trimmed) || !reStrictVList.MatchString(trimmed) {
+			return nil, "", fmt.Errorf("zte_c320: invalid vlan_list %q", rawList)
+		}
+		for _, tok := range strings.Split(trimmed, ",") {
+			tok = strings.TrimSpace(tok)
+			if tok == "" {
+				continue
+			}
+			v, perr := strconv.Atoi(tok)
+			if perr != nil || v < 1 || v > 4094 {
+				return nil, "", fmt.Errorf("zte_c320: invalid vlan in vlan_list %q", tok)
+			}
+			candidate = append(candidate, v)
+		}
+	} else {
+		candidate = append(candidate, primary)
+		if secondary > 0 {
+			candidate = append(candidate, secondary)
+		}
+	}
+	seen := make(map[int]bool, len(candidate))
+	out := make([]int, 0, len(candidate)+1)
+	if !seen[primary] {
+		seen[primary] = true
+		out = append(out, primary)
+	}
+	for _, v := range candidate {
+		if seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+		if len(out) > 8 {
+			return nil, "", fmt.Errorf("zte_c320: trunk vlan_list exceeds max 8 VLANs")
+		}
+	}
+	strs := make([]string, len(out))
+	for i, v := range out {
+		strs[i] = strconv.Itoa(v)
+	}
+	return out, strings.Join(strs, ","), nil
 }
 
 // ValidateWriteCommands ensures rendered CLI lines contain no injection characters or chassis-wide dangerous commands.
@@ -455,26 +539,28 @@ func (a *ZteC320Adapter) ApplyProvision(ctx context.Context, req olt.ProvisionRe
 		return nil, ErrInvalidConfirmToken
 	}
 
-	backupCmds := []string{
-		"show run interface gpon-onu_" + onuID,
-		"show pon-onu-mng running-config gpon-onu_" + onuID,
-	}
-	backupOutputs, berr := a.execReadOnly(ctx, backupCmds)
 	var backupCfg string
-	if berr != nil {
-		if requireExistingBackup {
-			return nil, fmt.Errorf("%w: %v", ErrPreWriteBackupFailed, berr)
+	if action != "save_flash" && onuID != "" {
+		backupCmds := []string{
+			"show running-config interface gpon-onu_" + onuID,
+			"show onu running config gpon-onu_" + onuID,
 		}
-	} else {
-		var sb strings.Builder
-		for _, bc := range backupCmds {
-			sb.WriteString("! ")
-			sb.WriteString(bc)
-			sb.WriteString("\n")
-			sb.WriteString(strings.TrimSpace(backupOutputs[bc]))
-			sb.WriteString("\n")
+		backupOutputs, berr := a.execReadOnly(ctx, backupCmds)
+		if berr != nil {
+			if requireExistingBackup {
+				return nil, fmt.Errorf("%w: %v", ErrPreWriteBackupFailed, berr)
+			}
+		} else {
+			var sb strings.Builder
+			for _, bc := range backupCmds {
+				sb.WriteString("! ")
+				sb.WriteString(bc)
+				sb.WriteString("\n")
+				sb.WriteString(strings.TrimSpace(backupOutputs[bc]))
+				sb.WriteString("\n")
+			}
+			backupCfg = strings.TrimSpace(sb.String())
 		}
-		backupCfg = strings.TrimSpace(sb.String())
 	}
 
 	allowConfirmYes := action == "reboot" || action == "factory_reset"

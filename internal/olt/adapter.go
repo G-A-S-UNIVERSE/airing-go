@@ -179,7 +179,7 @@ type RemoteONUInfo struct {
 
 // ProvisionRequest carries validated inputs for dry-run CLI rendering (and gated Phase 2B).
 type ProvisionRequest struct {
-	Action      string `json:"action"` // authorize_bridge | authorize_pppoe | authorize_trunk | replace_sn | update_service | port_state | reboot | unprovision | factory_reset
+	Action      string `json:"action"` // authorize_bridge | authorize_pppoe | authorize_trunk | replace_sn | update_service | port_state | onu_admin | reboot | save_flash | unprovision | factory_reset
 	ONUID       string `json:"onu_id"`
 	SN          string `json:"sn,omitempty"`
 	ConfirmSN   string `json:"confirm_sn,omitempty"`
@@ -192,7 +192,8 @@ type ProvisionRequest struct {
 	UpProfile   string `json:"up_profile,omitempty"`
 	DownProfile string `json:"down_profile,omitempty"`
 	EthPort     int    `json:"eth_port,omitempty"`
-	PortState   string `json:"port_state,omitempty"` // lock | unlock
+	PortState   string `json:"port_state,omitempty"`  // lock | unlock
+	AdminState  string `json:"admin_state,omitempty"` // enable | disable
 	PPPoEUser   string `json:"pppoe_user,omitempty"`
 	PPPoEPass   string `json:"pppoe_pass,omitempty"`
 	VLANProfile string `json:"vlan_profile,omitempty"`
